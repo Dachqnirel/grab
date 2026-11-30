@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=grab
+Comment=Download video and audio with chapters
+Exec=grab-gui
+Icon=folder-download
+Categories=AudioVideo;Network;
+StartupWMClass=io.github.grab

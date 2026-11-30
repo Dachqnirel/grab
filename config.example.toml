@@ -1,0 +1,17 @@
+# Скопируй в ~/.config/grab/config.toml. Всё необязательно.
+# Любой ключ можно переопределить переменной GRAB_<KEY>, например GRAB_PROXY=.
+
+audio_dir = "~/Music/Podcasts"
+video_dir = "~/Videos/grab"
+
+# Прокси для yt-dlp: адрес напрямую или файл, первая строка которого — адрес.
+# proxy = "socks5://127.0.0.1:1080"
+# proxy_file = "~/.config/proxy/url"
+
+# Cookies (YouTube часто просит «подтвердить, что не бот»):
+# "auto" — профиль Firefox, "" — без cookies,
+# либо как у yt-dlp --cookies-from-browser: "chrome+gnomekeyring", "firefox:/путь"
+cookies = "auto"
+
+# Палитра в формате base16 (base00 = "181818"; ...), например palette.nix.
+# palette_file = "/etc/nixos/theme/palette.nix"

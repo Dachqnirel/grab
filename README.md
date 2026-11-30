@@ -1,0 +1,91 @@
+# grab
+
+Скачивает видео и аудио через [yt-dlp](https://github.com/yt-dlp/yt-dlp) со вшитыми **главами**, обложкой и метаданными. Слушать или смотреть можно по главам: в TUI-плеере на [mpv](https://mpv.io) или в любом плеере, который понимает главы (на Android, например, [AntennaPod](https://antennapod.org)).
+
+*Downloads video/audio with embedded chapters, cover and metadata via yt-dlp. Includes a GTK4 download window and a terminal player with chapter navigation (mpv).*
+
+Идея выросла из zsh-функции `pod-grab`: скачать подкаст с YouTube в mp3 с главами и слушать офлайн.
+
+## Что есть
+
+- **`grab-gui`**: окно GTK4.
+  - Вставляешь ссылку (из буфера подставляется сама).
+  - Выбираешь аудио mp3 или видео mkv и качество.
+  - Можно вырезать рекламу (SponsorBlock) и скачать весь плейлист.
+  - Очередь загрузок с прогрессом, по готовности кнопки «▶ играть» и «папка».
+- **`grab`**: TUI на [Textual](https://textual.textualize.io).
+  - Вкладка «скачать».
+  - Вкладка «библиотека»: файлы и их главы, Enter на главе прыгает к ней.
+  - Плеер: аудио играет без окна, продолжает с того места, где остановился.
+- **`grab URL`**: просто скачать mp3, без интерфейса.
+
+## Установка
+
+### Nix (flakes)
+
+```sh
+nix run github:Dachqnirel/grab            # TUI
+nix run github:Dachqnirel/grab#gui        # окно
+nix run github:Dachqnirel/grab -- URL     # просто mp3
+```
+
+В NixOS или Home Manager:
+
+```nix
+inputs.grab.url = "github:Dachqnirel/grab";
+# ...
+environment.systemPackages = [ inputs.grab.packages.${pkgs.system}.default ];
+```
+
+Пакет приносит с собой всё нужное: yt-dlp, ffmpeg, mpv, GTK4 и ярлык в меню приложений.
+
+### Без Nix
+
+Нужны `yt-dlp`, `ffmpeg`, `mpv`; для окна ещё GTK4 и PyGObject из пакетов дистрибутива.
+
+```sh
+pipx install "git+https://github.com/Dachqnirel/grab"            # только TUI
+pipx install --system-site-packages "git+https://github.com/Dachqnirel/grab"  # + окно (PyGObject из системы)
+```
+
+## Клавиши TUI
+
+| Клавиша | Что |
+|---|---|
+| F1 / F2 | вкладки «скачать» / «библиотека» |
+| Enter на файле | играть (продолжит с места остановки) |
+| Enter на главе | перейти к главе |
+| Space | пауза |
+| n / b | следующая / предыдущая глава |
+| l / h | +10 / −10 секунд |
+| ] / [ | скорость ±0.25 |
+| s | стоп |
+| q | выход |
+
+В окне mpv (кнопка «▶ играть» в GUI) главы видны отметками на полосе перемотки, а переключаются клавишами PgUp/PgDn.
+
+## Настройки
+
+Всё необязательно. Скопируй [`config.example.toml`](config.example.toml) в `~/.config/grab/config.toml`. Любой ключ переопределяется переменной `GRAB_<KEY>`, например `GRAB_PROXY=`.
+
+| Ключ | По умолчанию | Что |
+|---|---|---|
+| `audio_dir` | `~/Music/Podcasts` | куда класть аудио |
+| `video_dir` | `~/Videos/grab` | куда класть видео |
+| `proxy` / `proxy_file` | — | прокси для yt-dlp: адрес строкой или файл с адресом |
+| `cookies` | `auto` | `auto` берёт профиль Firefox; иначе значение как у `--cookies-from-browser` (`chrome+gnomekeyring`, `firefox:/путь`); `""` отключает |
+| `palette_file` | — | своя палитра base16 (`base00 = "181818"` …) |
+
+### YouTube: «Sign in to confirm you're not a bot»
+
+YouTube требует cookies браузера, где ты заходил на YouTube:
+- **Firefox** подхватывается сам, включая новое место профиля `~/.config/mozilla/firefox`.
+- **Chrome/Chromium вне GNOME/KDE** (niri, sway, Hyprland): укажи связку ключей явно, например `cookies = "chrome+gnomekeyring"`. Иначе yt-dlp пишет `cannot decrypt v11 cookies: no key found`.
+
+## Тема
+
+По умолчанию «машинный минимализм»: Base16 Default Dark (графит), красный акцент `#ab4642`, бронза `#a16946`. Чтобы взять цвета системы, укажи `palette_file`.
+
+## Лицензия
+
+MIT

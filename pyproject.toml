@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grab"
+version = "0.2.0"
+description = "Download video/audio with chapters via yt-dlp and play by chapters via mpv"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = ["textual>=1.0", "yt-dlp"]
+
+[project.optional-dependencies]
+gui = ["PyGObject"]
+
+[project.scripts]
+grab = "grab:main"
+
+[project.gui-scripts]
+grab-gui = "grab_gui:main"
+
+[tool.setuptools]
+py-modules = ["grab", "grab_gui"]
