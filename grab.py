@@ -260,7 +260,11 @@ class Mpv:
             "--title=${media-title} · grab",
             *os.environ.get("GRAB_MPV_ARGS", "").split(),
         ]
-        if not video:
+        if video:
+            # uosc рисует свой интерфейс вместо стандартного
+            args += ["--osc=no", "--osd-bar=no", "--script-opts-append="
+                     "uosc-controls=menu,gap,chapters,gap,subtitles,audio,space,speed,space,fullscreen"]
+        else:
             args.append("--no-video")
         args.append(str(path))
         (STATE_DIR / "positions").mkdir(parents=True, exist_ok=True)
@@ -279,6 +283,10 @@ class Mpv:
                 s.settimeout(1)
                 s.connect(str(sock_path))
                 self.sock = s
+                if video:
+                    # C — список глав, правая кнопка мыши — меню uosc
+                    self.command("keybind", "c", "script-binding uosc/chapters")
+                    self.command("keybind", "MBTN_RIGHT", "script-binding uosc/menu")
                 return
             except OSError:
                 time.sleep(0.05)

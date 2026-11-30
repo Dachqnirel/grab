@@ -12,7 +12,9 @@
         let
           inherit (pkgs) lib;
           python = pkgs.python3.withPackages (ps: [ ps.textual ]);
-          runtime = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.mpv ];
+          # uosc — современный интерфейс mpv: меню глав, полоса перемотки; thumbfast — превью кадров
+          mpv = pkgs.mpv.override { scripts = [ pkgs.mpvScripts.uosc pkgs.mpvScripts.thumbfast ]; };
+          runtime = [ pkgs.yt-dlp pkgs.ffmpeg mpv ];
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
