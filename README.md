@@ -74,6 +74,7 @@ pipx install --system-site-packages "git+https://github.com/Dachqnirel/grab"  # 
 | `video_dir` | `~/Videos/grab` | куда класть видео |
 | `proxy` / `proxy_file` | — | прокси для yt-dlp: адрес строкой или файл с адресом |
 | `cookies` | `auto` | `auto` берёт профиль Firefox; иначе значение как у `--cookies-from-browser` (`chrome+gnomekeyring`, `firefox:/путь`); `""` отключает |
+| `remote_components` | `ejs:github` | свежий решатель JS-задач YouTube с GitHub yt-dlp; `""` — только из пакета |
 | `palette_file` | — | своя палитра base16 (`base00 = "181818"` …) |
 
 ### YouTube: «Sign in to confirm you're not a bot»
@@ -81,6 +82,10 @@ pipx install --system-site-packages "git+https://github.com/Dachqnirel/grab"  # 
 YouTube требует cookies браузера, где ты заходил на YouTube:
 - **Firefox** подхватывается сам, включая новое место профиля `~/.config/mozilla/firefox`.
 - **Chrome/Chromium вне GNOME/KDE** (niri, sway, Hyprland): укажи связку ключей явно, например `cookies = "chrome+gnomekeyring"`. Иначе yt-dlp пишет `cannot decrypt v11 cookies: no key found`.
+
+### YouTube: «n challenge solving failed», «No video formats found»
+
+Когда YouTube меняет плеер, решатель JS-задач из пакета устаревает. Поэтому grab по умолчанию берёт свежий решатель с GitHub yt-dlp (`--remote-components ejs:github`). Если ошибка всё равно есть, обнови сам yt-dlp: `nix flake update` в клоне репозитория или новая версия из пакетов дистрибутива.
 
 ## Тема
 

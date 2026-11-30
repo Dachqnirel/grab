@@ -78,6 +78,8 @@ PROXY = setting("proxy") or read_first_line(setting("proxy_file"))
 # Cookies: "auto" = профиль Firefox, если есть; иначе как в yt-dlp --cookies-from-browser.
 _cookies = setting("cookies", "auto")
 COOKIES = firefox_profile() if _cookies == "auto" else _cookies
+# Решатель JS-задач YouTube (EJS) из пакета быстро устаревает: свежий берём с GitHub yt-dlp.
+REMOTE_COMPONENTS = setting("remote_components", "ejs:github")
 # Палитра: base16-файл palette.nix (как у DachqNixOS); без него — встроенная.
 PALETTE_FILE = Path(setting("palette_file", "")).expanduser() if setting("palette_file") else None
 
@@ -115,6 +117,8 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
         args += ["--proxy", PROXY]
     if COOKIES:
         args += ["--cookies-from-browser", COOKIES]
+    if REMOTE_COMPONENTS:
+        args += ["--remote-components", REMOTE_COMPONENTS]
     if video:
         fmt = "bv*+ba/b" if quality == "best" else (
             f"bv*[height<={quality}]+ba/b[height<={quality}]/b")

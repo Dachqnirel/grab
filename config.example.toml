@@ -13,5 +13,8 @@ video_dir = "~/Videos/grab"
 # либо как у yt-dlp --cookies-from-browser: "chrome+gnomekeyring", "firefox:/путь"
 cookies = "auto"
 
+# Свежий решатель JS-задач YouTube с GitHub yt-dlp ("" — только из пакета).
+remote_components = "ejs:github"
+
 # Палитра в формате base16 (base00 = "181818"; ...), например palette.nix.
 # palette_file = "/etc/nixos/theme/palette.nix"
