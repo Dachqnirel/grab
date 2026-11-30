@@ -287,7 +287,13 @@ class GrabApp(Gtk.Application):
 def main() -> None:
     app = GrabApp()
     # Ctrl+C в терминале: закрыть окно спокойно, без трейсбэка.
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: app.quit() or False)
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        add_signal = GLibUnix.signal_add
+    except (ValueError, ImportError):
+        add_signal = GLib.unix_signal_add
+    add_signal(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: app.quit() or False)
     sys.exit(app.run(sys.argv[:1]))
 
 
