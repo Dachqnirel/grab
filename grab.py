@@ -470,8 +470,11 @@ def make_app():
         #position Bar { width: 1fr; }
         """
         BINDINGS = [
-            Binding("f1", "tab('tab-dl')", "скачать"),
-            Binding("f2", "tab('tab-lib')", "библиотека"),
+            # На ноутбуках F-ряд часто занят медиаклавишами, поэтому ещё 1/2 и Alt+1/Alt+2.
+            Binding("1,f1", "tab('tab-dl')", "скачать", key_display="1"),
+            Binding("2,f2", "tab('tab-lib')", "библиотека", key_display="2"),
+            Binding("alt+1", "tab('tab-dl')", show=False, priority=True),
+            Binding("alt+2", "tab('tab-lib')", show=False, priority=True),
             Binding("space", "mpv('cycle pause')", "пауза"),
             Binding("n", "mpv('add chapter 1')", "след. глава"),
             Binding("b", "mpv('add chapter -1')", "пред. глава"),
@@ -587,7 +590,7 @@ def make_app():
                 files.extend(FileItem(p) for p in paths)
                 files.call_after_refresh(setattr, files, "index", 0)
             else:
-                files.append(ListItem(Label(f"[{P['base03']}]пусто: скачай что-нибудь (F1)[/]"),
+                files.append(ListItem(Label(f"[{P['base03']}]пусто: скачай что-нибудь (1)[/]"),
                                       disabled=True))
 
         @on(ListView.Highlighted, "#files")
