@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -58,7 +59,10 @@ progressbar progress {{ background: {P['base08']}; min-height: 4px; border-radiu
 
 
 def open_path(path: Path) -> None:
-    Gio.AppInfo.launch_default_for_uri(path.as_uri(), None)
+    """Открыть папку в файловом менеджере, не засоряя терминал его логами."""
+    subprocess.Popen(["xdg-open", str(path)], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
 
 
 def play(path: Path) -> None:
@@ -281,7 +285,10 @@ class GrabApp(Gtk.Application):
 
 
 def main() -> None:
-    sys.exit(GrabApp().run(sys.argv[:1]))
+    app = GrabApp()
+    # Ctrl+C в терминале: закрыть окно спокойно, без трейсбэка.
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: app.quit() or False)
+    sys.exit(app.run(sys.argv[:1]))
 
 
 if __name__ == "__main__":
