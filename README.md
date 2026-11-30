@@ -2,21 +2,16 @@
 
 Скачивает видео и аудио через [yt-dlp](https://github.com/yt-dlp/yt-dlp) со вшитыми **главами**, обложкой и метаданными. Слушать или смотреть можно по главам: в TUI-плеере на [mpv](https://mpv.io) или в любом плеере, который понимает главы (на Android, например, [AntennaPod](https://antennapod.org)).
 
-*Downloads video/audio with embedded chapters, cover and metadata via yt-dlp. Includes a GTK4 download window and a terminal player with chapter navigation (mpv).*
+*Downloads video/audio with embedded chapters, cover and metadata via yt-dlp, with a terminal UI and a chapter-aware player (mpv).*
 
 Идея выросла из zsh-функции `pod-grab`: скачать подкаст с YouTube в mp3 с главами и слушать офлайн.
 
 ## Что есть
 
-- **`grab-gui`**: окно GTK4.
-  - Вставляешь ссылку (из буфера подставляется сама).
-  - Выбираешь аудио mp3 или видео mkv и качество.
-  - Можно вырезать рекламу (SponsorBlock) и скачать весь плейлист.
-  - Очередь загрузок с прогрессом, по готовности кнопки «▶ играть» и «папка».
 - **`grab`**: TUI на [Textual](https://textual.textualize.io).
-  - Вкладка «скачать».
+  - Вкладка «скачать»: ссылка, аудио mp3 или видео mkv, качество, вырезать рекламу (SponsorBlock), весь плейлист; очередь с прогрессом.
   - Вкладка «библиотека»: файлы и их главы, Enter на главе прыгает к ней.
-  - Плеер: аудио играет без окна, продолжает с того места, где остановился.
+  - Плеер: аудио играет без окна, видео открывается в окне mpv; продолжает с того места, где остановился.
 - **`grab URL`**: просто скачать mp3, без интерфейса.
 
 ## Установка
@@ -25,7 +20,6 @@
 
 ```sh
 nix run github:Dachqnirel/grab            # TUI
-nix run github:Dachqnirel/grab#gui        # окно
 nix run github:Dachqnirel/grab -- URL     # просто mp3
 ```
 
@@ -37,15 +31,14 @@ inputs.grab.url = "github:Dachqnirel/grab";
 environment.systemPackages = [ inputs.grab.packages.${pkgs.system}.default ];
 ```
 
-Пакет приносит с собой всё нужное: yt-dlp, ffmpeg, mpv, GTK4 и ярлык в меню приложений.
+Пакет приносит с собой всё нужное: yt-dlp, ffmpeg, mpv.
 
 ### Без Nix
 
-Нужны `yt-dlp`, `ffmpeg`, `mpv`; для окна ещё GTK4 и PyGObject из пакетов дистрибутива.
+Нужны `yt-dlp`, `ffmpeg` и `mpv` из пакетов дистрибутива.
 
 ```sh
-pipx install "git+https://github.com/Dachqnirel/grab"            # только TUI
-pipx install --system-site-packages "git+https://github.com/Dachqnirel/grab"  # + окно (PyGObject из системы)
+pipx install "git+https://github.com/Dachqnirel/grab"
 ```
 
 ## Клавиши TUI
@@ -62,7 +55,7 @@ pipx install --system-site-packages "git+https://github.com/Dachqnirel/grab"  # 
 | s | стоп |
 | q | выход |
 
-В окне mpv (кнопка «▶ играть» в GUI) главы видны отметками на полосе перемотки, а переключаются клавишами PgUp/PgDn.
+В окне mpv (видео) главы видны отметками на полосе перемотки, а переключаются клавишами PgUp/PgDn.
 
 ## Настройки
 

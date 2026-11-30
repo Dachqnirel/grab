@@ -11,11 +11,8 @@
       mkGrab = pkgs:
         let
           inherit (pkgs) lib;
-          python = pkgs.python3.withPackages (ps: [ ps.textual ps.pygobject3 ]);
+          python = pkgs.python3.withPackages (ps: [ ps.textual ]);
           runtime = [ pkgs.yt-dlp pkgs.ffmpeg pkgs.mpv ];
-          typelibs = [ pkgs.gtk4 pkgs.pango.out pkgs.glib.out pkgs.gdk-pixbuf
-                       pkgs.graphene pkgs.harfbuzz pkgs.gobject-introspection ];
-          schemas = [ pkgs.gtk4 pkgs.gsettings-desktop-schemas ];
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
@@ -25,18 +22,11 @@
           dontBuild = true;
           installPhase = ''
             runHook preInstall
-            mkdir -p $out/share/grab $out/bin $out/share/applications
-            cp grab.py grab_gui.py $out/share/grab/
-            for name in grab grab-gui; do
-              script=grab.py; [ $name = grab-gui ] && script=grab_gui.py
-              makeWrapper ${python}/bin/python3 $out/bin/$name \
-                --add-flags $out/share/grab/$script \
-                --prefix PATH : ${lib.makeBinPath runtime} \
-                --prefix GI_TYPELIB_PATH : ${lib.makeSearchPath "lib/girepository-1.0" typelibs} \
-                --prefix XDG_DATA_DIRS : ${lib.concatMapStringsSep ":" (p: "${p}/share/gsettings-schemas/${p.name}") schemas}
-            done
-            substitute grab.desktop $out/share/applications/grab.desktop \
-              --replace-fail "Exec=grab-gui" "Exec=$out/bin/grab-gui"
+            mkdir -p $out/share/grab $out/bin
+            cp grab.py $out/share/grab/
+            makeWrapper ${python}/bin/python3 $out/bin/grab \
+              --add-flags $out/share/grab/grab.py \
+              --prefix PATH : ${lib.makeBinPath runtime}
             runHook postInstall
           '';
           meta = {
@@ -51,7 +41,6 @@
       packages = forAll (pkgs: { default = mkGrab pkgs; });
       apps = forAll (pkgs: let g = mkGrab pkgs; in {
         default = { type = "app"; program = "${g}/bin/grab"; };
-        gui = { type = "app"; program = "${g}/bin/grab-gui"; };
       });
       overlays.default = final: prev: { grab = mkGrab final; };
     };
