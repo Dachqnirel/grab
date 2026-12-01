@@ -82,6 +82,27 @@ REMOTE_COMPONENTS = setting("remote_components", "ejs:github")
 # Палитра: base16-файл palette.nix (как у DachqNixOS); без него — встроенная.
 PALETTE_FILE = Path(setting("palette_file", "")).expanduser() if setting("palette_file") else None
 
+def ytdlp_command() -> list[str]:
+    """yt-dlp из системы, иначе тот, что поставился вместе с grab (pip/pipx)."""
+    found = shutil.which("yt-dlp")
+    if found:
+        return [found]
+    try:
+        import yt_dlp  # noqa: F401
+        return [sys.executable, "-m", "yt_dlp"]
+    except ImportError:
+        return ["yt-dlp"]
+
+
+def missing_tools(*, play: bool = False) -> list[str]:
+    """Каких внешних программ не хватает для загрузки (и проигрывания)."""
+    need = ["ffmpeg", "ffprobe"] + (["mpv"] if play else [])
+    missing = [t for t in need if not shutil.which(t)]
+    if ytdlp_command() == ["yt-dlp"]:
+        missing.insert(0, "yt-dlp")
+    return missing
+
+
 AUDIO_EXT = {".mp3", ".m4a", ".opus", ".ogg", ".flac"}
 VIDEO_EXT = {".mkv", ".mp4", ".webm"}
 QUALITIES = ["1080", "720", "480", "best"]
@@ -107,7 +128,7 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
     """Аргументы yt-dlp без ссылки и папка, куда ляжет файл."""
     dest = VIDEO_DIR if video else AUDIO_DIR
     args = [
-        "yt-dlp",
+        *ytdlp_command(),
         "--embed-metadata", "--embed-thumbnail", "--embed-chapters",
         "-o", str(dest / "%(uploader)s - %(title)s.%(ext)s"),
         "--yes-playlist" if playlist else "--no-playlist",
@@ -246,6 +267,14 @@ def library_files() -> list[Path]:
 
 # ── mpv через JSON IPC ──────────────────────────────────────────────
 
+def has_uosc() -> bool:
+    """uosc подключён: в пакете Nix (GRAB_UOSC=1) или в ~/.config/mpv/scripts."""
+    if os.environ.get("GRAB_UOSC") == "1":
+        return True
+    mpv_dir = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser() / "mpv/scripts"
+    return (mpv_dir / "uosc").is_dir() or (mpv_dir / "uosc.lua").is_file()
+
+
 class Mpv:
     """Один запущенный mpv. Аудио играет без окна, видео в своём окне."""
 
@@ -260,11 +289,12 @@ class Mpv:
             "--title=${media-title} · grab",
             *os.environ.get("GRAB_MPV_ARGS", "").split(),
         ]
-        if video:
+        uosc = video and has_uosc()
+        if uosc:
             # uosc рисует свой интерфейс вместо стандартного
             args += ["--osc=no", "--osd-bar=no", "--script-opts-append="
                      "uosc-controls=menu,gap,chapters,gap,subtitles,audio,space,speed,space,fullscreen"]
-        else:
+        elif not video:
             args.append("--no-video")
         args.append(str(path))
         (STATE_DIR / "positions").mkdir(parents=True, exist_ok=True)
@@ -283,7 +313,7 @@ class Mpv:
                 s.settimeout(1)
                 s.connect(str(sock_path))
                 self.sock = s
-                if video:
+                if uosc:
                     # C — список глав, правая кнопка мыши — меню uosc
                     self.command("keybind", "c", "script-binding uosc/chapters")
                     self.command("keybind", "MBTN_RIGHT", "script-binding uosc/menu")
@@ -558,6 +588,9 @@ def make_app():
             table.add_column("глава", key="title")
             self.refresh_library()
             self.set_interval(0.5, self.tick)
+            if missing := missing_tools(play=True):
+                self.notify("Не найдено: " + ", ".join(missing)
+                            + ". Установи их — см. README.", severity="error", timeout=15)
             self.query_one("#url").focus()
 
         # ── загрузка ──
@@ -730,6 +763,8 @@ def main() -> None:
     if not a.url:
         make_app().run()
         return
+    if missing := missing_tools():
+        sys.exit("grab: не найдено: " + ", ".join(missing) + ". Установи их — см. README.")
     args, dest = ytdlp_args(a.video, a.quality, a.playlist, not a.keep_ads)
     dest.mkdir(parents=True, exist_ok=True)
     sys.exit(subprocess.call(args + ["--", a.url]))

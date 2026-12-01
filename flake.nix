@@ -18,7 +18,7 @@
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
-          version = "0.2.0";
+          version = "0.3.0";
           src = ./.;
           nativeBuildInputs = [ pkgs.makeWrapper ];
           dontBuild = true;
@@ -28,7 +28,8 @@
             cp grab.py $out/share/grab/
             makeWrapper ${python}/bin/python3 $out/bin/grab \
               --add-flags $out/share/grab/grab.py \
-              --prefix PATH : ${lib.makeBinPath runtime}
+              --prefix PATH : ${lib.makeBinPath runtime} \
+              --set GRAB_UOSC 1
             runHook postInstall
           '';
           meta = {

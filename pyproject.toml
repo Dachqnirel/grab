@@ -4,12 +4,23 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "grab"
-version = "0.2.0"
+version = "0.3.0"
 description = "Download video/audio with chapters via yt-dlp and play by chapters via mpv"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
-dependencies = ["textual>=1.0", "yt-dlp"]
+dependencies = ["textual>=1.0", "yt-dlp[default]"]
+keywords = ["yt-dlp", "podcast", "chapters", "mpv", "tui"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Topic :: Multimedia :: Sound/Audio",
+    "Topic :: Multimedia :: Video",
+]
+
+[project.urls]
+Homepage = "https://github.com/Dachqnirel/grab"
 
 [project.scripts]
 grab = "grab:main"

@@ -16,30 +16,63 @@
 
 ## Установка
 
-### Nix (flakes)
+Работает на **Linux** и **macOS**. Windows не поддерживается: плеер управляет mpv через unix-сокет.
+
+grab использует внешние программы:
+- `ffmpeg` — обязательно, для mp3, обложек и глав;
+- `mpv` — для плеера;
+- `deno` — желательно: YouTube требует решать JS-задачи, и yt-dlp делает это через deno.
+
+### Nix / NixOS
+
+Все зависимости приходят сами:
 
 ```sh
 nix run github:Dachqnirel/grab            # TUI
 nix run github:Dachqnirel/grab -- URL     # просто mp3
+nix profile install github:Dachqnirel/grab
 ```
 
-В NixOS или Home Manager:
+В конфигурации NixOS или Home Manager:
 
 ```nix
+# flake.nix
 inputs.grab.url = "github:Dachqnirel/grab";
-# ...
-environment.systemPackages = [ inputs.grab.packages.${pkgs.system}.default ];
+# модуль
+environment.systemPackages = [ inputs.grab.packages.${pkgs.stdenv.hostPlatform.system}.default ];
 ```
 
-Пакет приносит с собой всё нужное: yt-dlp, ffmpeg, mpv.
+### Любой дистрибутив Linux и macOS (pipx)
 
-### Без Nix
+1. Поставь внешние программы пакетным менеджером:
 
-Нужны `yt-dlp`, `ffmpeg` и `mpv` из пакетов дистрибутива.
+   | Система | Команда |
+   |---|---|
+   | Arch, Manjaro | `sudo pacman -S ffmpeg mpv deno python-pipx` |
+   | Debian, Ubuntu, Mint | `sudo apt install ffmpeg mpv pipx`, deno — `curl -fsSL https://deno.land/install.sh \| sh` |
+   | Fedora | `sudo dnf install ffmpeg mpv pipx` (ffmpeg из RPM Fusion), deno — как выше |
+   | openSUSE | `sudo zypper install ffmpeg mpv python3-pipx`, deno — как выше |
+   | macOS | `brew install ffmpeg mpv deno pipx` |
 
-```sh
-pipx install "git+https://github.com/Dachqnirel/grab"
-```
+2. Поставь grab:
+
+   ```sh
+   pipx install "git+https://github.com/Dachqnirel/grab"
+   ```
+
+   Вместе с grab ставятся Textual и свежий yt-dlp. Если в системе нет своего `yt-dlp`, grab возьмёт этот.
+
+3. Обновление (полезно, когда YouTube снова что-то ломает):
+
+   ```sh
+   pipx upgrade grab && pipx runpip grab install -U "yt-dlp[default]"
+   ```
+
+Если какой-то программы не хватает, grab напишет, какой именно.
+
+### Интерфейс mpv с главами (необязательно)
+
+Через Nix видео сразу открывается с [uosc](https://github.com/tomasklaen/uosc): меню глав на клавише C. Без Nix поставь uosc в mpv по [инструкции](https://github.com/tomasklaen/uosc#install) — grab подхватит его сам.
 
 ## Клавиши TUI
 
