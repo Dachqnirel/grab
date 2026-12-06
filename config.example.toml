@@ -3,6 +3,8 @@
 
 audio_dir = "~/Music/Podcasts"
 video_dir = "~/Videos/grab"
+# Видео: "mp4" (H.264 + AAC — открывается везде, в т.ч. в Telegram) или "mkv"
+video_format = "mp4"
 
 # Прокси для yt-dlp: адрес напрямую или файл, первая строка которого — адрес.
 # proxy = "socks5://127.0.0.1:1080"

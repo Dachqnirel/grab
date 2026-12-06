@@ -18,7 +18,7 @@
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
-          version = "0.3.0";
+          version = "0.4.0";
           src = ./.;
           nativeBuildInputs = [ pkgs.makeWrapper ];
           dontBuild = true;

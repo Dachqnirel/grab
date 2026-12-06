@@ -77,6 +77,8 @@ PROXY = setting("proxy") or read_first_line(setting("proxy_file"))
 # Cookies: "auto" = профиль Firefox, если есть; иначе как в yt-dlp --cookies-from-browser.
 _cookies = setting("cookies", "auto")
 COOKIES = firefox_profile() if _cookies == "auto" else _cookies
+# Видео: mp4 (H.264, открывается везде, в т.ч. в Telegram) или mkv.
+VIDEO_FORMAT = setting("video_format", "mp4").lower()
 # Решатель JS-задач YouTube (EJS) из пакета быстро устаревает: свежий берём с GitHub yt-dlp.
 REMOTE_COMPONENTS = setting("remote_components", "ejs:github")
 # Палитра: base16-файл palette.nix (как у DachqNixOS); без него — встроенная.
@@ -139,10 +141,16 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
         args += ["--cookies-from-browser", COOKIES]
     if REMOTE_COMPONENTS:
         args += ["--remote-components", REMOTE_COMPONENTS]
-    if video:
+    if video and VIDEO_FORMAT == "mkv":
         fmt = "bv*+ba/b" if quality == "best" else (
             f"bv*[height<={quality}]+ba/b[height<={quality}]/b")
         args += ["-f", fmt, "--merge-output-format", "mkv"]
+    elif video:
+        # mp4 с H.264 + AAC играется везде, в том числе прямо в чате Telegram.
+        # -S: сначала нужная высота, среди равных — H.264 и AAC.
+        res = "" if quality == "best" else f"res:{quality},"
+        args += ["-f", "bv*+ba/b", "-S", f"{res}vcodec:h264,acodec:aac",
+                 "--merge-output-format", "mp4"]
     else:
         # --audio-quality 0: лучший VBR
         args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
@@ -543,7 +551,7 @@ def make_app():
                         with Horizontal(id="dl-options"):
                             with RadioSet(id="mode"):
                                 yield RadioButton("аудио · mp3", value=True, id="mode-audio")
-                                yield RadioButton("видео · mkv", id="mode-video")
+                                yield RadioButton(f"видео · {VIDEO_FORMAT}", id="mode-video")
                             yield Select([(f"{q}p" if q != "best" else "лучшее", q)
                                           for q in QUALITIES],
                                          value="1080", allow_blank=False,

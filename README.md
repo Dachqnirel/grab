@@ -9,7 +9,7 @@
 ## Что есть
 
 - **`grab`**: TUI на [Textual](https://textual.textualize.io).
-  - Вкладка «скачать»: ссылка, аудио mp3 или видео mkv, качество, вырезать рекламу (SponsorBlock), весь плейлист; очередь с прогрессом.
+  - Вкладка «скачать»: ссылка, аудио mp3 или видео mp4 (H.264 — открывается везде, в том числе прямо в Telegram), качество, вырезать рекламу (SponsorBlock), весь плейлист; очередь с прогрессом.
   - Вкладка «библиотека»: файлы и их главы, Enter на главе прыгает к ней.
   - Плеер: аудио играет без окна, видео открывается в окне mpv; продолжает с того места, где остановился.
 - **`grab URL`**: просто скачать mp3, без интерфейса.
@@ -100,6 +100,7 @@ environment.systemPackages = [ inputs.grab.packages.${pkgs.stdenv.hostPlatform.s
 | `video_dir` | `~/Videos/grab` | куда класть видео |
 | `proxy` / `proxy_file` | — | прокси для yt-dlp: адрес строкой или файл с адресом |
 | `cookies` | `auto` | `auto` берёт профиль Firefox; иначе значение как у `--cookies-from-browser` (`chrome+gnomekeyring`, `firefox:/путь`); `""` отключает |
+| `video_format` | `mp4` | `mp4` (H.264 + AAC, совместим со всем, до 1080p в H.264) или `mkv` |
 | `remote_components` | `ejs:github` | свежий решатель JS-задач YouTube с GitHub yt-dlp; `""` — только из пакета |
 | `palette_file` | — | своя палитра base16 (`base00 = "181818"` …) |
 
