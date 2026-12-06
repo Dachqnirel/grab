@@ -4,6 +4,7 @@
 grab                 открыть TUI
 grab URL             скачать аудио (mp3) без TUI, как pod-grab
 grab -v URL          скачать видео
+grab -t URL|ФАЙЛ|ПАПКА…  расшифровать речь в текст (whisper.cpp); уже готовые пропускает
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,7 +76,8 @@ def firefox_profile() -> str:
 AUDIO_DIR = Path(setting("audio_dir", "~/Music/Podcasts")).expanduser()
 VIDEO_DIR = Path(setting("video_dir", "~/Videos/grab")).expanduser()
 # Прокси: строкой или файлом, где первая строка — адрес (чтобы не хранить пароль в конфиге).
-PROXY = setting("proxy") or read_first_line(setting("proxy_file"))
+PROXY = setting("proxy") if "GRAB_PROXY" in os.environ else (
+    setting("proxy") or read_first_line(setting("proxy_file")))
 # Cookies: "auto" = профиль Firefox, если есть; иначе как в yt-dlp --cookies-from-browser.
 _cookies = setting("cookies", "auto")
 COOKIES = firefox_profile() if _cookies == "auto" else _cookies
@@ -81,6 +85,14 @@ COOKIES = firefox_profile() if _cookies == "auto" else _cookies
 VIDEO_FORMAT = setting("video_format", "mp4").lower()
 # Решатель JS-задач YouTube (EJS) из пакета быстро устаревает: свежий берём с GitHub yt-dlp.
 REMOTE_COMPONENTS = setting("remote_components", "ejs:github")
+# Расшифровка речи (whisper.cpp): модель по имени или путь к ggml-*.bin; язык или auto.
+WHISPER_MODEL = setting("whisper_model", "large-v3-turbo-q5_0")
+WHISPER_LANGUAGE = setting("whisper_language", "auto")
+# Видеокарта: auto — дискретная, если есть (на ноутбуках Vulkan первой отдаёт встроенную);
+# номер — конкретная; cpu — без видеокарты.
+WHISPER_DEVICE = setting("whisper_device", "auto").lower()
+MODELS_DIR = Path(os.environ.get("XDG_DATA_HOME", "~/.local/share")).expanduser() / "grab/models"
+MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin"
 # Палитра: base16-файл palette.nix (как у DachqNixOS); без него — встроенная.
 PALETTE_FILE = Path(setting("palette_file", "")).expanduser() if setting("palette_file") else None
 
@@ -134,6 +146,8 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
         "--embed-metadata", "--embed-thumbnail", "--embed-chapters",
         "-o", str(dest / "%(uploader)s - %(title)s.%(ext)s"),
         "--yes-playlist" if playlist else "--no-playlist",
+        # Rutube, VK и др. отдают видео кусками (HLS): параллельно в разы быстрее
+        "--concurrent-fragments", "8",
     ]
     if PROXY:
         args += ["--proxy", PROXY]
@@ -152,8 +166,9 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
         args += ["-f", "bv*+ba/b", "-S", f"{res}vcodec:h264,acodec:aac",
                  "--merge-output-format", "mp4"]
     else:
-        # --audio-quality 0: лучший VBR
-        args += ["-x", "--audio-format", "mp3", "--audio-quality", "0"]
+        # Нет отдельной звуковой дорожки (Rutube, VK) — самый лёгкий вариант с видео:
+        # звук в нём тот же, а качать в разы меньше. --audio-quality 0: лучший VBR.
+        args += ["-f", "ba/w", "-x", "--audio-format", "mp3", "--audio-quality", "0"]
     if sponsorblock:
         args += ["--sponsorblock-remove", "sponsor"]
     return args, dest
@@ -271,6 +286,154 @@ def library_files() -> list[Path]:
             files += [p for p in folder.iterdir()
                       if p.is_file() and p.suffix.lower() in AUDIO_EXT | VIDEO_EXT]
     return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+# ── расшифровка (whisper.cpp) ───────────────────────────────────────
+
+# Видеокарта одна: расшифровки идут по очереди.
+TRANSCRIBE_LOCK = threading.Lock()
+
+
+def whisper_command() -> str | None:
+    return shutil.which("whisper-cli") or shutil.which("whisper-cpp")
+
+
+def transcript_path(media: Path) -> Path:
+    """Текст лежит рядом с файлом: «название.md» (и субтитры «название.srt»)."""
+    return media.with_suffix(".md")
+
+
+def model_file() -> Path:
+    if WHISPER_MODEL.endswith(".bin") or "/" in WHISPER_MODEL:
+        return Path(WHISPER_MODEL).expanduser()
+    return MODELS_DIR / f"ggml-{WHISPER_MODEL}.bin"
+
+
+def ensure_model(on_status) -> Path:
+    """Модель whisper; при первом запуске скачивается (~550 МБ для large-v3-turbo-q5_0)."""
+    path = model_file()
+    if path.exists():
+        return path
+    if path.suffix != ".bin" or "/" in WHISPER_MODEL:
+        raise RuntimeError(f"модель не найдена: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    with urllib.request.urlopen(MODEL_URL.format(WHISPER_MODEL), timeout=30) as resp, \
+            part.open("wb") as out:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while chunk := resp.read(1 << 20):
+            out.write(chunk)
+            done += len(chunk)
+            if total:
+                on_status(f"качаю модель {WHISPER_MODEL}: {done * 100 // total}% "
+                          f"из {fmt_bytes(total)}", done / total * 100)
+    part.rename(path)
+    return path
+
+
+def fmt_stamp(seconds: float, hours: bool = False) -> str:
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if hours else f"{s // 60:02d}:{s % 60:02d}"
+
+
+def transcript_markdown(media: Media, segments: list[tuple[float, str]]) -> str:
+    """Текст по главам, абзац примерно раз в минуту с отметкой времени."""
+    lines = [f"# {media.title}", ""]
+    meta = [x for x in (media.artist, fmt_time(media.duration), media.path.name) if x]
+    lines += [" · ".join(meta), ""]
+    chapters = media.chapters or [Chapter(0, media.duration, "")]
+    bounds = [c.start for c in chapters[1:]] + [float("inf")]
+    hours = media.duration >= 3600
+    chapter = -1
+    para: list[str] = []
+    para_start = 0.0
+
+    def flush():
+        if para:
+            lines.extend([f"**[{fmt_stamp(para_start, hours)}]** " + " ".join(para), ""])
+            para.clear()
+
+    for start, text in segments:
+        while chapter + 1 < len(chapters) and (chapter < 0 or start >= bounds[chapter]):
+            flush()
+            chapter += 1
+            ch = chapters[chapter]
+            if ch.title:
+                lines += [f"## {chapter + 1}. {ch.title} [{fmt_stamp(ch.start, hours)}]", ""]
+        if para and start - para_start >= 60 and para[-1][-1:] in ".?!…":
+            flush()
+        if not para:
+            para_start = start
+        para.append(text)
+    flush()
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def whisper_device_args(whisper: str, model: Path, wav: Path) -> list[str]:
+    """Аргументы выбора устройства. auto: whisper.cpp печатает список видеокарт Vulkan
+    при запуске — читаем его и сразу останавливаем процесс."""
+    if WHISPER_DEVICE == "cpu":
+        return ["-ng"]
+    if WHISPER_DEVICE.isdigit():
+        return ["-dev", WHISPER_DEVICE]
+    devices: list[tuple[int, bool]] = []
+    try:
+        proc = subprocess.Popen([whisper, "-m", str(model), "-f", str(wav), "-d", "10"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                stdin=subprocess.DEVNULL, text=True)
+        assert proc.stderr
+        for line in proc.stderr:
+            if m := re.match(r"ggml_vulkan: (\d+) = .*\buma: (\d)", line):
+                devices.append((int(m.group(1)), m.group(2) == "0"))
+            elif "whisper_init" in line or "load_backend" in line and devices:
+                break
+        proc.kill()
+        proc.wait()
+    except OSError:
+        return []
+    discrete = [index for index, dedicated in devices if dedicated]
+    return ["-dev", str(discrete[0])] if discrete else []
+
+
+def transcribe(path: Path, *, on_status, on_progress=lambda pct: None) -> Path:
+    """Расшифровать файл в «название.md» и «название.srt». Блокирует: звать из потока."""
+    whisper = whisper_command()
+    if not whisper:
+        raise RuntimeError("нет whisper-cli (whisper.cpp) — см. README")
+    with TRANSCRIBE_LOCK:
+        model = ensure_model(lambda text, pct: (on_status(text), on_progress(pct)))
+        media = probe(path)
+        with tempfile.TemporaryDirectory(prefix="grab-whisper-") as tmp:
+            wav, out = Path(tmp) / "audio.wav", Path(tmp) / "out"
+            on_status("готовлю звук…")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vn",
+                            "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+                           check=True, stdin=subprocess.DEVNULL)
+            device = whisper_device_args(whisper, model, wav)
+            on_status("расшифровываю…")
+            proc = subprocess.Popen(
+                [whisper, "-m", str(model), "-f", str(wav), "-l", WHISPER_LANGUAGE,
+                 *device, "-oj", "-osrt", "-of", str(out), "-pp", "-np"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL, text=True, bufsize=1)
+            assert proc.stderr
+            tail: list[str] = []
+            for line in proc.stderr:
+                if m := re.search(r"progress\s*=\s*(\d+)%", line):
+                    on_progress(int(m.group(1)))
+                    on_status(f"расшифровываю… {m.group(1)}%")
+                elif line.strip():
+                    tail = (tail + [line.strip()])[-3:]
+            if proc.wait() != 0:
+                raise RuntimeError("whisper: " + (tail[-1] if tail else f"код {proc.returncode}"))
+            data = json.loads(out.with_suffix(".json").read_text(errors="replace"))
+            segments = [(seg["offsets"]["from"] / 1000, seg["text"].strip())
+                        for seg in data.get("transcription", []) if seg["text"].strip()]
+            shutil.copyfile(out.with_suffix(".srt"), path.with_suffix(".srt"))
+    md = transcript_path(path)
+    md.write_text(transcript_markdown(media, segments))
+    return md
 
 
 # ── mpv через JSON IPC ──────────────────────────────────────────────
@@ -414,10 +577,11 @@ def make_app():
         """Одна загрузка в очереди."""
 
         def __init__(self, url: str, video: bool, quality: str,
-                     playlist: bool, sponsor: bool):
+                     playlist: bool, sponsor: bool, transcribe: bool = False):
             super().__init__(classes="job")
             self.url, self.video, self.quality = url, video, quality
             self.playlist, self.sponsor = playlist, sponsor
+            self.transcribe = transcribe
 
         def compose(self) -> ComposeResult:
             kind = "видео" if self.video else "аудио"
@@ -457,6 +621,9 @@ def make_app():
                 self.set_status(f"✓ {name}" if len(files) < 2
                                 else f"✓ {len(files)} файлов", "done")
                 self.app.refresh_library()
+                if self.transcribe:
+                    for f in files:
+                        self.app.add_transcription(Path(f))
             else:
                 self.set_status(f"✗ {error or f'yt-dlp: код {code}'}", "failed")
 
@@ -469,6 +636,49 @@ def make_app():
                 on_title=lambda title: call(self.show_title, title),
                 on_progress=lambda *a: call(self.show_progress, *a),
                 on_finish=lambda *a: call(self.finish, *a))
+
+    class TranscribeJob(Vertical):
+        """Расшифровка одного файла в очереди."""
+
+        def __init__(self, path: Path):
+            super().__init__(classes="job")
+            self.path = path
+
+        def compose(self) -> ComposeResult:
+            yield Label(f"[{P['base03']}]текст ·[/] [b]{self.path.stem}[/]", classes="job-title")
+            with Horizontal(classes="job-line"):
+                yield ProgressBar(total=100, show_eta=False, classes="job-bar")
+                yield Label("в очереди", classes="job-status")
+
+        def on_mount(self) -> None:
+            self.run()
+
+        def set_status(self, text: str, css: str | None = None) -> None:
+            self.query_one(".job-status", Label).update(text)
+            if css:
+                self.add_class(css)
+
+        def set_progress(self, pct: float) -> None:
+            self.query_one(ProgressBar).update(progress=pct)
+
+        def done(self, md: Path) -> None:
+            self.set_progress(100)
+            self.set_status(f"✓ {md.name}", "done")
+            self.app.transcript_ready(self.path)
+
+        @work(thread=True, exit_on_error=False)
+        def run(self) -> None:
+            call = self.app.call_from_thread
+            if TRANSCRIBE_LOCK.locked():
+                call(self.set_status, "ждёт: идёт другая расшифровка")
+            try:
+                md = transcribe(self.path,
+                                on_status=lambda t: call(self.set_status, t),
+                                on_progress=lambda p: call(self.set_progress, p))
+            except Exception as exc:  # noqa: BLE001 — показать любую ошибку в строке
+                call(self.set_status, f"✗ {exc}", "failed")
+                return
+            call(self.done, md)
 
     class FileItem(ListItem):
         def __init__(self, path: Path):
@@ -528,6 +738,8 @@ def make_app():
             Binding("[", "mpv('add speed -0.25')", "медленнее", show=False),
             Binding("]", "mpv('add speed 0.25')", "быстрее", show=False),
             Binding("s", "stop", "стоп"),
+            Binding("t", "transcribe", "в текст"),
+            Binding("o", "open_text", "открыть текст", show=False),
             Binding("r", "refresh_library", "обновить", show=False),
             Binding("q", "quit", "выход"),
         ]
@@ -560,6 +772,7 @@ def make_app():
                                 yield Checkbox("вырезать рекламу (SponsorBlock)", True,
                                                id="sponsor")
                                 yield Checkbox("весь плейлист", False, id="playlist")
+                                yield Checkbox("расшифровать в текст", False, id="transcribe")
                             yield Button("скачать", id="go", variant="primary")
                     yield VerticalScroll(id="queue")
                 with TabPane("библиотека", id="tab-lib"):
@@ -619,7 +832,8 @@ def make_app():
                       video=self.query_one("#mode-video", RadioButton).value,
                       quality=str(self.query_one("#quality", Select).value),
                       playlist=self.query_one("#playlist", Checkbox).value,
-                      sponsor=self.query_one("#sponsor", Checkbox).value)
+                      sponsor=self.query_one("#sponsor", Checkbox).value,
+                      transcribe=self.query_one("#transcribe", Checkbox).value)
             queue = self.query_one("#queue", VerticalScroll)
             queue.mount(job, before=0) if queue.children else queue.mount(job)
             url_input.value = ""
@@ -670,7 +884,10 @@ def make_app():
                 f"[{P['base04']}]{media.artist or '—'}[/]\n"
                 f"[{P['base03']}]{kind} · {fmt_time(media.duration)} · "
                 f"{len(media.chapters)} глав · "
-                f"{str(media.path.parent).replace(str(Path.home()), '~')}[/]")
+                f"{str(media.path.parent).replace(str(Path.home()), '~')}[/]"
+                + (f"\n[{P['base0B']}]✓ текст: {transcript_path(media.path).name}  (o — открыть)[/]"
+                   if transcript_path(media.path).exists()
+                   else f"\n[{P['base03']}]t — расшифровать в текст[/]"))
             table = self.query_one("#chapters", DataTable)
             table.clear()
             if not media.chapters:
@@ -678,6 +895,41 @@ def make_app():
                               key="none")
             for i, ch in enumerate(media.chapters):
                 table.add_row("", fmt_time(ch.start), ch.title, key=str(i))
+
+        # ── расшифровка ──
+
+        def add_transcription(self, path: Path) -> None:
+            queue = self.query_one("#queue", VerticalScroll)
+            job = TranscribeJob(path)
+            queue.mount(job, before=0) if queue.children else queue.mount(job)
+
+        def action_transcribe(self) -> None:
+            if not self.shown:
+                self.notify("Выбери файл в библиотеке (2)", severity="warning")
+                return
+            if not whisper_command():
+                self.notify("Нет whisper-cli (whisper.cpp) — см. README", severity="error")
+                return
+            md = transcript_path(self.shown.path)
+            if md.exists():
+                self.notify(f"Текст уже есть: {md.name}. o — открыть; "
+                            "удали файл, чтобы расшифровать заново.")
+                return
+            self.add_transcription(self.shown.path)
+            self.notify("Расшифровка добавлена — прогресс во вкладке «скачать» (1)")
+
+        def action_open_text(self) -> None:
+            md = transcript_path(self.shown.path) if self.shown else None
+            if not md or not md.exists():
+                self.notify("Текста нет: t — расшифровать", severity="warning")
+                return
+            subprocess.Popen(["xdg-open", str(md)], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+
+        def transcript_ready(self, path: Path) -> None:
+            self.notify(f"Готово: {transcript_path(path).name}")
+            if self.shown and self.shown.path == path:
+                self.show_media(self.shown)
 
         # ── плеер ──
 
@@ -760,22 +1012,86 @@ def make_app():
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="grab", description="Скачать видео или аудио с главами. Без ссылки — TUI.")
-    parser.add_argument("url", nargs="?", help="ссылка; без неё откроется TUI")
+    parser.add_argument("url", nargs="*", help="ссылка; без неё откроется TUI. "
+                        "С -t можно дать файлы и папки (лекции целиком)")
     parser.add_argument("-v", "--video", action="store_true", help="видео вместо mp3")
     parser.add_argument("-q", "--quality", choices=QUALITIES, default="1080",
                         help="высота видео (по умолчанию 1080)")
     parser.add_argument("-p", "--playlist", action="store_true", help="весь плейлист")
     parser.add_argument("--keep-ads", action="store_true",
                         help="не вырезать рекламу SponsorBlock")
+    parser.add_argument("-t", "--transcribe", action="store_true",
+                        help="расшифровать в текст (.md и .srt рядом с файлом); "
+                             "вместо ссылки можно дать путь к файлу")
     a = parser.parse_args()
     if not a.url:
         make_app().run()
         return
+    local = [Path(u).expanduser() for u in a.url]
+    if a.transcribe and all(p.exists() for p in local):
+        sys.exit(cli_transcribe(media_in(local)))
     if missing := missing_tools():
         sys.exit("grab: не найдено: " + ", ".join(missing) + ". Установи их — см. README.")
     args, dest = ytdlp_args(a.video, a.quality, a.playlist, not a.keep_ads)
     dest.mkdir(parents=True, exist_ok=True)
-    sys.exit(subprocess.call(args + ["--", a.url]))
+    if not a.transcribe:
+        sys.exit(subprocess.call(args + ["--", *a.url]))
+    # Несколько ссылок: скачать и сразу расшифровать каждую, ошибки не останавливают очередь.
+    failed = 0
+    for n, url in enumerate(a.url, 1):
+        if len(a.url) > 1:
+            print(f"\n══ {n}/{len(a.url)}: {url}")
+        with tempfile.NamedTemporaryFile("r", prefix="grab-files-", suffix=".txt") as listing:
+            code = subprocess.call(args + ["--print-to-file", "after_move:%(filepath)s",
+                                           listing.name, "--", url])
+            files = [Path(line) for line in listing.read().splitlines() if line]
+        if code or cli_transcribe(files):
+            failed += 1
+    sys.exit(1 if failed else 0)
+
+
+def media_in(paths: list[Path]) -> list[Path]:
+    """Файлы как есть, из папок — все аудио и видео (с подпапками), по имени."""
+    found: list[Path] = []
+    for p in paths:
+        if p.is_dir():
+            found += sorted(f for f in p.rglob("*")
+                            if f.is_file() and f.suffix.lower() in AUDIO_EXT | VIDEO_EXT)
+        else:
+            found.append(p)
+    return found
+
+
+def cli_transcribe(files: list[Path]) -> int:
+    if not whisper_command():
+        print("grab: нет whisper-cli (whisper.cpp) — см. README", file=sys.stderr)
+        return 1
+    todo = [f for f in files if not transcript_path(f).exists()]
+    if skipped := len(files) - len(todo):
+        print(f"уже расшифровано, пропускаю: {skipped}")
+    failed = 0
+    started = time.monotonic()
+    for n, f in enumerate(todo, 1):
+        print(f"[{n}/{len(todo)}] {f.name}")
+        last = [""]
+
+        def status(text: str) -> None:
+            if text != last[0]:
+                print(f"\r  {text}\033[K", end="", flush=True)
+                last[0] = text
+        try:
+            md = transcribe(f, on_status=status)
+        except KeyboardInterrupt:
+            print("\nостановлено; готовые тексты сохранены, повторный запуск продолжит")
+            return 130
+        except Exception as exc:  # noqa: BLE001 — одна ошибка не останавливает остальные
+            print(f"\n  ✗ {exc}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"\r  ✓ {md.name}\033[K")
+    if len(todo) > 1:
+        print(f"готово: {len(todo) - failed} из {len(todo)} за {fmt_time(time.monotonic() - started)}")
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

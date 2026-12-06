@@ -14,11 +14,13 @@
           python = pkgs.python3.withPackages (ps: [ ps.textual ]);
           # uosc — современный интерфейс mpv: меню глав, полоса перемотки; thumbfast — превью кадров
           mpv = pkgs.mpv.override { scripts = [ pkgs.mpvScripts.uosc pkgs.mpvScripts.thumbfast ]; };
-          runtime = [ pkgs.yt-dlp pkgs.ffmpeg mpv ];
+          # whisper.cpp с Vulkan: расшифровка на любой видеокарте (NVIDIA, AMD, Intel), без CUDA
+          whisper = pkgs.whisper-cpp.override { vulkanSupport = true; withSDL = false; };
+          runtime = [ pkgs.yt-dlp pkgs.ffmpeg mpv whisper ];
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
-          version = "0.4.0";
+          version = "0.5.0";
           src = ./.;
           nativeBuildInputs = [ pkgs.makeWrapper ];
           dontBuild = true;

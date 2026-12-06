@@ -12,7 +12,16 @@
   - Вкладка «скачать»: ссылка, аудио mp3 или видео mp4 (H.264 — открывается везде, в том числе прямо в Telegram), качество, вырезать рекламу (SponsorBlock), весь плейлист; очередь с прогрессом.
   - Вкладка «библиотека»: файлы и их главы, Enter на главе прыгает к ней.
   - Плеер: аудио играет без окна, видео открывается в окне mpv; продолжает с того места, где остановился.
-- **`grab URL`**: просто скачать mp3, без интерфейса.
+  - Расшифровка речи в текст: **t** на файле или галочка «расшифровать в текст» при скачивании.
+- **`grab URL`**: просто скачать mp3, без интерфейса. **`grab -t URL`** — скачать и расшифровать, **`grab -t файл.mp3`** — расшифровать готовый файл, **`grab -t ~/Лекции/`** — всю папку (уже расшифрованные пропускаются, поэтому прерванный запуск можно просто повторить).
+
+### Расшифровка в текст
+
+Локально и бесплатно, через [whisper.cpp](https://github.com/ggml-org/whisper.cpp) с моделью Whisper large-v3-turbo. Рядом с файлом появляются:
+- `название.md` — текст по главам, абзацы с отметками времени `[12:34]`. Удобно отдавать ИИ: «сделай конспект», «где говорили про X»;
+- `название.srt` — субтитры, mpv подхватывает их сам.
+
+Модель (~550 МБ) скачивается при первой расшифровке в `~/.local/share/grab/models`. Через Nix whisper.cpp собран с Vulkan и считает на видеокарте: час речи — несколько минут. Без видеокарты работает на процессоре, медленнее.
 
 ## Установка
 
@@ -21,7 +30,8 @@
 grab использует внешние программы:
 - `ffmpeg` — обязательно, для mp3, обложек и глав;
 - `mpv` — для плеера;
-- `deno` — желательно: YouTube требует решать JS-задачи, и yt-dlp делает это через deno.
+- `deno` — желательно: YouTube требует решать JS-задачи, и yt-dlp делает это через deno;
+- `whisper-cli` из [whisper.cpp](https://github.com/ggml-org/whisper.cpp) — только для расшифровки в текст.
 
 ### Nix / NixOS
 
@@ -48,11 +58,11 @@ environment.systemPackages = [ inputs.grab.packages.${pkgs.stdenv.hostPlatform.s
 
    | Система | Команда |
    |---|---|
-   | Arch, Manjaro | `sudo pacman -S ffmpeg mpv deno python-pipx` |
+   | Arch, Manjaro | `sudo pacman -S ffmpeg mpv deno python-pipx`, whisper.cpp — из AUR (`whisper.cpp-vulkan`) |
    | Debian, Ubuntu, Mint | `sudo apt install ffmpeg mpv pipx`, deno — `curl -fsSL https://deno.land/install.sh \| sh` |
    | Fedora | `sudo dnf install ffmpeg mpv pipx` (ffmpeg из RPM Fusion), deno — как выше |
    | openSUSE | `sudo zypper install ffmpeg mpv python3-pipx`, deno — как выше |
-   | macOS | `brew install ffmpeg mpv deno pipx` |
+   | macOS | `brew install ffmpeg mpv deno pipx whisper-cpp` |
 
 2. Поставь grab:
 
@@ -86,6 +96,8 @@ environment.systemPackages = [ inputs.grab.packages.${pkgs.stdenv.hostPlatform.s
 | l / h | +10 / −10 секунд |
 | ] / [ | скорость ±0.25 |
 | s | стоп |
+| t | расшифровать выбранный файл в текст (прогресс — во вкладке «скачать») |
+| o | открыть текст расшифровки |
 | q | выход |
 
 Видео открывается в mpv с интерфейсом [uosc](https://github.com/tomasklaen/uosc): главы отмечены на полосе перемотки (наведи, чтобы увидеть название), **C** открывает список глав, **правая кнопка мыши** — меню, PgUp/PgDn переключают главы.
@@ -102,6 +114,9 @@ environment.systemPackages = [ inputs.grab.packages.${pkgs.stdenv.hostPlatform.s
 | `cookies` | `auto` | `auto` берёт профиль Firefox; иначе значение как у `--cookies-from-browser` (`chrome+gnomekeyring`, `firefox:/путь`); `""` отключает |
 | `video_format` | `mp4` | `mp4` (H.264 + AAC, совместим со всем, до 1080p в H.264) или `mkv` |
 | `remote_components` | `ejs:github` | свежий решатель JS-задач YouTube с GitHub yt-dlp; `""` — только из пакета |
+| `whisper_model` | `large-v3-turbo-q5_0` | модель whisper.cpp по имени ([список](https://huggingface.co/ggerganov/whisper.cpp/tree/main): `large-v3-turbo`, `medium`, `small`…) или путь к `ggml-*.bin` |
+| `whisper_language` | `auto` | язык речи: `auto`, `ru`, `en`… |
+| `whisper_device` | `auto` | видеокарта: `auto` — дискретная, если есть; номер — конкретная; `cpu` — без видеокарты |
 | `palette_file` | — | своя палитра base16 (`base00 = "181818"` …) |
 
 ### YouTube: «Sign in to confirm you're not a bot»

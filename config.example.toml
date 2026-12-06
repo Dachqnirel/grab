@@ -20,3 +20,7 @@ remote_components = "ejs:github"
 
 # Палитра в формате base16 (base00 = "181818"; ...), например palette.nix.
 # palette_file = "/etc/nixos/theme/palette.nix"
+
+# Расшифровка в текст (whisper.cpp): модель по имени или путь к ggml-*.bin, язык или "auto"
+whisper_model = "large-v3-turbo-q5_0"
+whisper_language = "auto"
