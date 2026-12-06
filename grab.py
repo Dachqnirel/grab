@@ -396,6 +396,38 @@ def whisper_device_args(whisper: str, model: Path, wav: Path) -> list[str]:
     return ["-dev", str(discrete[0])] if discrete else []
 
 
+def detect_language(whisper: str, model: Path, wav: Path, duration: float,
+                    device: list[str]) -> str:
+    """Язык по трём кускам по 10 с из 25/50/75% записи: в начале часто тишина и шум,
+    и whisper принимает их за английский."""
+    if WHISPER_LANGUAGE != "auto":
+        return WHISPER_LANGUAGE
+    if duration < 60:
+        return "auto"
+    probe_wav = wav.with_name("probe.wav")
+    inputs: list[str] = []
+    for part in (0.25, 0.5, 0.75):
+        inputs += ["-ss", f"{duration * part:.0f}", "-t", "10", "-i", str(wav)]
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex",
+                        "[0][1][2]concat=n=3:v=0:a=1", "-ar", "16000", "-ac", "1",
+                        "-c:a", "pcm_s16le", str(probe_wav)], check=True,
+                       stdin=subprocess.DEVNULL)
+        out = subprocess.run([whisper, "-m", str(model), "-f", str(probe_wav), "-l", "auto",
+                              "-dl", *device], capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=120).stderr
+    except (OSError, subprocess.SubprocessError):
+        return "auto"
+    m = re.search(r"auto-detected language: (\w+)", out)
+    return m.group(1) if m else "auto"
+
+
+# Что whisper «слышит» в тишине: выучил на титрах YouTube и фильмов.
+HALLUCINATIONS = re.compile(
+    r"субтитр|продолжение следует|спасибо за просмотр|подписывайтесь на канал"
+    r"|thank you for watching|thanks for watching|amara\.org", re.IGNORECASE)
+
+
 def transcribe(path: Path, *, on_status, on_progress=lambda pct: None) -> Path:
     """Расшифровать файл в «название.md» и «название.srt». Блокирует: звать из потока."""
     whisper = whisper_command()
@@ -411,10 +443,14 @@ def transcribe(path: Path, *, on_status, on_progress=lambda pct: None) -> Path:
                             "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
                            check=True, stdin=subprocess.DEVNULL)
             device = whisper_device_args(whisper, model, wav)
+            on_status("определяю язык…")
+            language = detect_language(whisper, model, wav, media.duration, device)
             on_status("расшифровываю…")
+            # -mc 0: каждый кусок без оглядки на прошлый текст — иначе на длинных
+            # записях whisper зацикливается на одной фразе или пропускает десятки минут.
             proc = subprocess.Popen(
-                [whisper, "-m", str(model), "-f", str(wav), "-l", WHISPER_LANGUAGE,
-                 *device, "-oj", "-osrt", "-of", str(out), "-pp", "-np"],
+                [whisper, "-m", str(model), "-f", str(wav), "-l", language, "-mc", "0",
+                 *device, "-oj", "-of", str(out), "-pp", "-np"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL, text=True, bufsize=1)
             assert proc.stderr
@@ -428,12 +464,22 @@ def transcribe(path: Path, *, on_status, on_progress=lambda pct: None) -> Path:
             if proc.wait() != 0:
                 raise RuntimeError("whisper: " + (tail[-1] if tail else f"код {proc.returncode}"))
             data = json.loads(out.with_suffix(".json").read_text(errors="replace"))
-            segments = [(seg["offsets"]["from"] / 1000, seg["text"].strip())
-                        for seg in data.get("transcription", []) if seg["text"].strip()]
-            shutil.copyfile(out.with_suffix(".srt"), path.with_suffix(".srt"))
+            timed = [(seg["offsets"]["from"] / 1000, seg["offsets"]["to"] / 1000,
+                      seg["text"].strip())
+                     for seg in data.get("transcription", [])
+                     if seg["text"].strip() and not HALLUCINATIONS.search(seg["text"])]
+    path.with_suffix(".srt").write_text(srt(timed))
     md = transcript_path(path)
-    md.write_text(transcript_markdown(media, segments))
+    md.write_text(transcript_markdown(media, [(start, text) for start, _, text in timed]))
     return md
+
+
+def srt(segments: list[tuple[float, float, str]]) -> str:
+    def stamp(t: float) -> str:
+        ms = int(round(t * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    return "".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{text}\n\n"
+                   for i, (a, b, text) in enumerate(segments, 1))
 
 
 # ── mpv через JSON IPC ──────────────────────────────────────────────
