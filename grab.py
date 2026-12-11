@@ -492,6 +492,48 @@ def has_uosc() -> bool:
     return (mpv_dir / "uosc").is_dir() or (mpv_dir / "uosc.lua").is_file()
 
 
+PLAYER_DIR = Path(__file__).resolve().parent / "mpv"  # input.conf и grab.lua
+
+
+def player_args(*, window: bool) -> list[str]:
+    """Общие настройки mpv: позиция, клавиши, цвета палитры в uosc."""
+    P = load_palette()
+    h = lambda k: P[k].lstrip("#")
+    args = [
+        "mpv", "--no-terminal",
+        "--save-position-on-quit",  # продолжится с того же места (и той же скорости)
+        f"--watch-later-dir={STATE_DIR / 'positions'}",
+        "--title=${media-title} · grab",
+        f"--osd-color={P['base05']}", f"--osd-border-color={P['base00']}",
+    ]
+    if P.get("font"):
+        args.append(f"--osd-font={P['font']}")
+    if (PLAYER_DIR / "input.conf").is_file():
+        args.append(f"--input-conf={PLAYER_DIR / 'input.conf'}")
+    if (PLAYER_DIR / "grab.lua").is_file():
+        args.append(f"--scripts-append={PLAYER_DIR / 'grab.lua'}")
+    if window and has_uosc():
+        # uosc рисует свой интерфейс вместо стандартного, в цветах палитры
+        opts = {
+            "controls": "menu,gap,chapters,gap,<video,audio>subtitles,<has_many_audio>audio,"
+                        "space,speed,space,items,gap,fullscreen",
+            "color": f"foreground={h('base08')},foreground_text={h('base07')},"
+                     f"background={h('base00')},background_text={h('base05')},"
+                     f"curtain={h('deep')},success={h('base0B')},error={h('base08')}",
+            "border_radius": P.get("radius", "4"),
+            "timeline_persistency": "paused,audio",
+            "controls_persistency": "paused,audio",
+            "speed_step": "0.1",
+        }
+        args += ["--osc=no", "--osd-bar=no"]
+        args += [f"--script-opts-append=uosc-{k}={v}" for k, v in opts.items()]
+    elif not window:
+        args.append("--no-video")
+    args += os.environ.get("GRAB_MPV_ARGS", "").split()
+    (STATE_DIR / "positions").mkdir(parents=True, exist_ok=True)
+    return args
+
+
 class Mpv:
     """Один запущенный mpv. Аудио играет без окна, видео в своём окне."""
 
@@ -499,22 +541,7 @@ class Mpv:
         self.path = path
         self._dir = Path(tempfile.mkdtemp(prefix="grab-"))
         sock_path = self._dir / "mpv.sock"
-        args = [
-            "mpv", f"--input-ipc-server={sock_path}", "--no-terminal",
-            "--save-position-on-quit",  # подкаст продолжится с того же места
-            f"--watch-later-dir={STATE_DIR / 'positions'}",
-            "--title=${media-title} · grab",
-            *os.environ.get("GRAB_MPV_ARGS", "").split(),
-        ]
-        uosc = video and has_uosc()
-        if uosc:
-            # uosc рисует свой интерфейс вместо стандартного
-            args += ["--osc=no", "--osd-bar=no", "--script-opts-append="
-                     "uosc-controls=menu,gap,chapters,gap,subtitles,audio,space,speed,space,fullscreen"]
-        elif not video:
-            args.append("--no-video")
-        args.append(str(path))
-        (STATE_DIR / "positions").mkdir(parents=True, exist_ok=True)
+        args = player_args(window=video) + [f"--input-ipc-server={sock_path}", "--", str(path)]
         self.proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
@@ -530,10 +557,6 @@ class Mpv:
                 s.settimeout(1)
                 s.connect(str(sock_path))
                 self.sock = s
-                if uosc:
-                    # C — список глав, правая кнопка мыши — меню uosc
-                    self.command("keybind", "c", "script-binding uosc/chapters")
-                    self.command("keybind", "MBTN_RIGHT", "script-binding uosc/menu")
                 return
             except OSError:
                 time.sleep(0.05)
@@ -586,7 +609,7 @@ DEFAULT_PALETTE = {
     "base03": "#585858", "base04": "#b8b8b8", "base05": "#d8d8d8",
     "base08": "#ab4642", "base09": "#dc9656", "base0A": "#f7ca88",
     "base0B": "#a1b56c", "base0D": "#7cafc2", "base0F": "#a16946",
-    "deep": "#101010", "mid": "#202020",
+    "base07": "#f8f8f8", "deep": "#101010", "mid": "#202020",
 }
 
 
@@ -602,6 +625,10 @@ def load_palette() -> dict[str, str]:
     pattern = r'^\s*(base0[0-9A-F]|deep|mid)\s*=\s*"([0-9a-fA-F]{6})"'
     for name, value in re.findall(pattern, text, re.M):
         colors[name] = "#" + value
+    if m := re.search(r'^\s*sans\s*=\s*"([^"]+)"', text, re.M):
+        colors["font"] = m.group(1)
+    if m := re.search(r'^\s*radius\s*=\s*(\d+)', text, re.M):
+        colors["radius"] = m.group(1)
     return colors
 
 
@@ -1069,7 +1096,12 @@ def main() -> None:
     parser.add_argument("-t", "--transcribe", action="store_true",
                         help="расшифровать в текст (.md и .srt рядом с файлом); "
                              "вместо ссылки можно дать путь к файлу")
+    parser.add_argument("-P", "--play", action="store_true",
+                        help="открыть файлы в плеере grab (так его зовёт Dolphin); "
+                             "без файлов — пустое окно, куда можно бросить файл")
     a = parser.parse_args()
+    if a.play:
+        cli_play([Path(u).expanduser() for u in a.url])
     if not a.url:
         make_app().run()
         return
@@ -1094,6 +1126,19 @@ def main() -> None:
         if code or cli_transcribe(files):
             failed += 1
     sys.exit(1 if failed else 0)
+
+
+def cli_play(paths: list[Path]) -> None:
+    """Плеер для файлового менеджера: окно uosc и для видео, и для аудио."""
+    if not shutil.which("mpv"):
+        sys.exit("grab: не найден mpv. Установи его — см. README.")
+    args = player_args(window=True) + [
+        "--force-window=immediate",  # у аудио тоже окно с полосой перемотки
+        "--keep-open=yes",           # в конце не закрываться, а встать на паузу
+        "--idle=once",
+        "--", *map(str, paths),
+    ]
+    os.execvp("mpv", args)
 
 
 def media_in(paths: list[Path]) -> list[Path]:

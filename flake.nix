@@ -20,18 +20,21 @@
         in
         pkgs.stdenvNoCC.mkDerivation {
           pname = "grab";
-          version = "0.5.1";
+          version = "0.6.0";
           src = ./.;
           nativeBuildInputs = [ pkgs.makeWrapper ];
           dontBuild = true;
           installPhase = ''
             runHook preInstall
-            mkdir -p $out/share/grab $out/bin
-            cp grab.py $out/share/grab/
+            mkdir -p $out/share/grab $out/bin $out/share/applications
+            cp -r grab.py mpv $out/share/grab/
             makeWrapper ${python}/bin/python3 $out/bin/grab \
               --add-flags $out/share/grab/grab.py \
               --prefix PATH : ${lib.makeBinPath runtime} \
               --set GRAB_UOSC 1
+            # Отдельный плеер: Dolphin → «Открыть с помощью» → grab play
+            makeWrapper $out/bin/grab $out/bin/grab-play --add-flags --play
+            cp grab-play.desktop $out/share/applications/
             runHook postInstall
           '';
           meta = {

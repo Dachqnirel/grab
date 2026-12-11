@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=grab play
+GenericName=Видео- и аудиоплеер
+Comment=Плеер grab: главы, перемотка, скорость
+Exec=grab-play %F
+Icon=multimedia-video-player
+Terminal=false
+Categories=AudioVideo;Player;Video;Audio;
+StartupWMClass=mpv
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-msvideo;video/mpeg;video/ogg;video/3gpp;video/x-flv;video/mp2t;video/x-m4v;audio/mpeg;audio/mp4;audio/x-m4a;audio/aac;audio/ogg;audio/opus;audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/webm;audio/x-matroska;
