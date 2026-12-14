@@ -555,6 +555,15 @@ def note_html(md: str) -> str:
     return "\n".join(out)
 
 
+def creator_name(name: str) -> str:
+    """Имя канала без знаков, которые ломают ключи Better BibTeX и имена заметок в Obsidian:
+    «Зачем мы такие? | Альбина Галлямова» → «Зачем мы такие - Альбина Галлямова»."""
+    name = re.sub(r"\s*[|/\\]+\s*", " - ", name)
+    name = re.sub(r'[?:*"<>#^\[\]]', "", name)
+    name = re.sub(r"\s+", " ", re.sub(r"(\s*-\s*){2,}", " - ", name))
+    return name.strip(" -")
+
+
 def source_url(media: Media) -> str:
     """Ссылка на оригинал: yt-dlp пишет её в теги purl и comment."""
     for key in ("purl", "comment"):
@@ -582,9 +591,9 @@ def zotero_item(media: Media) -> dict:
         "runningTime": fmt_time(media.duration) if media.duration else "",
         "abstractNote": media.tags.get("description", "").strip(),
         "accessDate": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
-        "creators": [{"lastName": media.artist, "fieldMode": 1,
+        "creators": [{"lastName": creator_name(media.artist), "fieldMode": 1,
                       "creatorType": "director" if video else "podcaster"}]
-                    if media.artist else [],
+                    if creator_name(media.artist) else [],
         "tags": [{"tag": t} for t in ZOTERO_TAGS],
         "notes": [],
         "attachments": [],
