@@ -5,11 +5,13 @@ grab                 открыть TUI
 grab URL             скачать аудио (mp3) без TUI, как pod-grab
 grab -v URL          скачать видео
 grab -t URL|ФАЙЛ|ПАПКА…  расшифровать речь в текст (whisper.cpp); уже готовые пропускает
+grab -z URL|ФАЙЛ…    добавить в Zotero (запущенный): данные, главы, текст, ссылка на файл
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -20,7 +22,10 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -252,6 +257,7 @@ class Media:
     artist: str
     duration: float
     chapters: list[Chapter] = field(default_factory=list)
+    tags: dict[str, str] = field(default_factory=dict)
 
     @property
     def video(self) -> bool:
@@ -276,7 +282,7 @@ def probe(path: Path) -> Media:
         for i, c in enumerate(data.get("chapters", []))
     ]
     return Media(path, tags.get("title") or path.stem, tags.get("artist", ""),
-                 float(fmt.get("duration") or 0), chapters)
+                 float(fmt.get("duration") or 0), chapters, tags)
 
 
 def library_files() -> list[Path]:
@@ -482,6 +488,153 @@ def srt(segments: list[tuple[float, float, str]]) -> str:
                    for i, (a, b, text) in enumerate(segments, 1))
 
 
+# ── Zotero ──────────────────────────────────────────────────────────
+# Запись создаётся через локальный порт запущенного Zotero — тот же, куда пишет
+# Zotero Connector из браузера, ключ API не нужен. Всё берётся из самого файла:
+# yt-dlp кладёт туда название, автора, дату, описание, ссылку и главы.
+
+ZOTERO_URL = setting("zotero_url", "http://127.0.0.1:23119").rstrip("/")
+# Коллекция по имени (или C12 / L1); "" — та, что сейчас выбрана в Zotero, как у Connector
+ZOTERO_COLLECTION = setting("zotero_collection", "")
+ZOTERO_TAGS = [t.strip() for t in setting("zotero_tags", "").split(",") if t.strip()]
+# Заметка-заготовка к каждой записи: строки через перевод строки или «|»
+ZOTERO_NOTE = [t.strip() for t in re.split(r"\n|\|", setting("zotero_note", "")) if t.strip()]
+ZOTERO_SENT = STATE_DIR / "zotero-sent.txt"
+SITES = {"youtube.com": "YouTube", "youtu.be": "YouTube", "rutube.ru": "Rutube",
+         "vkvideo.ru": "VK Видео", "vk.com": "VK Видео", "vimeo.com": "Vimeo",
+         "twitch.tv": "Twitch"}
+
+
+class ZoteroError(RuntimeError):
+    pass
+
+
+def zotero_post(endpoint: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        f"{ZOTERO_URL}/connector/{endpoint}", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "X-Zotero-Connector-API-Version": "3"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as exc:
+        raise ZoteroError(f"Zotero ответил {exc.code}: {exc.read()[:200].decode(errors='replace')}")
+    except (urllib.error.URLError, OSError) as exc:
+        raise ZoteroError("Zotero не запущен (или выключен «Allow other applications»): "
+                          f"{getattr(exc, 'reason', exc)}")
+    try:
+        return json.loads(body or b"{}")
+    except ValueError:
+        return {}
+
+
+def zotero_target(name: str) -> str:
+    """ID коллекции для updateSession: «L1», «C12» или поиск по имени (эмодзи в начале не важны)."""
+    if re.fullmatch(r"[LC]\d+", name):
+        return name
+    targets = zotero_post("getSelectedCollection", {}).get("targets", [])
+    bare = lambda t: re.sub(r"^\W+", "", t).casefold()  # noqa: E731
+    for t in targets:
+        if t["name"] == name or bare(t["name"]) == bare(name):
+            return t["id"]
+    raise ZoteroError(f"в Zotero нет коллекции «{name}»")
+
+
+def note_html(md: str) -> str:
+    """Расшифровка grab (markdown) → HTML заметки Zotero."""
+    out = []
+    for line in md.splitlines():
+        if not line.strip():
+            continue
+        text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(line))
+        if line.startswith("## "):
+            out.append(f"<h2>{text[3:]}</h2>")
+        elif line.startswith("# "):
+            out.append(f"<h1>{text[2:]}</h1>")
+        else:
+            out.append(f"<p>{text}</p>")
+    return "\n".join(out)
+
+
+def source_url(media: Media) -> str:
+    """Ссылка на оригинал: yt-dlp пишет её в теги purl и comment."""
+    for key in ("purl", "comment"):
+        value = media.tags.get(key, "").strip()
+        if re.match(r"https?://\S+$", value):
+            return value
+    return ""
+
+
+def zotero_item(media: Media) -> dict:
+    url = source_url(media)
+    host = re.sub(r"^(www|m)\.", "", urllib.parse.urlsplit(url).hostname or "")
+    site = next((name for domain, name in SITES.items()
+                 if host == domain or host.endswith("." + domain)), "")
+    video = media.video or bool(site)
+    date = media.tags.get("date", "")
+    if re.fullmatch(r"\d{8}", date):
+        date = f"{date[:4]}-{date[4:6]}-{date[6:]}"
+    item: dict = {
+        "id": "grab",
+        "itemType": "videoRecording" if video else "podcast",
+        "title": media.title,
+        "date": date,
+        "url": url,
+        "runningTime": fmt_time(media.duration) if media.duration else "",
+        "abstractNote": media.tags.get("description", "").strip(),
+        "accessDate": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+        "creators": [{"lastName": media.artist, "fieldMode": 1,
+                      "creatorType": "director" if video else "podcaster"}]
+                    if media.artist else [],
+        "tags": [{"tag": t} for t in ZOTERO_TAGS],
+        "notes": [],
+        "attachments": [],
+    }
+    if video and site:
+        item["studio"] = site
+    # Файл прикрепить через этот порт Zotero не даёт, поэтому — ссылкой в заметке:
+    # клик открывает его в программе по умолчанию (grab-play), без сайта.
+    head = (f'<h2>{html.escape(media.title)}</h2>'
+            f'<p>▶ <a href="{media.path.as_uri()}">{html.escape(media.path.name)}</a></p>')
+    md = transcript_path(media.path)
+    if not md.exists() and media.chapters:
+        head += "<p><b>Главы</b></p>" + "".join(
+            f"<p>{fmt_time(c.start)} — {html.escape(c.title)}</p>" for c in media.chapters)
+    item["notes"].append({"note": head})
+    if ZOTERO_NOTE:
+        item["notes"].append({"note": "".join(f"<h3>{html.escape(t)}</h3><p></p>"
+                                              for t in ZOTERO_NOTE)})
+    if md.exists():
+        item["notes"].append({"note": note_html(md.read_text(errors="replace"))})
+    return item
+
+
+def zotero_sent() -> set[str]:
+    try:
+        return set(ZOTERO_SENT.read_text().splitlines())
+    except OSError:
+        return set()
+
+
+def send_to_zotero(path: Path, *, again: bool = False) -> str:
+    """Создать запись в Zotero по скачанному файлу. Возвращает, что сделано."""
+    media = probe(path)
+    key = source_url(media) or str(path.resolve())
+    if not again and key in zotero_sent():
+        return f"уже в Zotero: {media.title}"
+    item = zotero_item(media)
+    target = zotero_target(ZOTERO_COLLECTION) if ZOTERO_COLLECTION else None
+    session = uuid.uuid4().hex
+    zotero_post("saveItems", {"sessionID": session, "uri": item["url"] or path.as_uri(),
+                              "items": [item]})
+    ZOTERO_SENT.parent.mkdir(parents=True, exist_ok=True)
+    with ZOTERO_SENT.open("a") as f:
+        f.write(key + "\n")
+    if target:  # сохраняется в выбранную коллекцию, отсюда — переносится в нужную
+        zotero_post("updateSession", {"sessionID": session, "tags": ZOTERO_TAGS,
+                                      "target": target})
+    return f"в Zotero: {media.title}"
+
+
 # ── mpv через JSON IPC ──────────────────────────────────────────────
 
 def has_uosc() -> bool:
@@ -650,11 +803,12 @@ def make_app():
         """Одна загрузка в очереди."""
 
         def __init__(self, url: str, video: bool, quality: str,
-                     playlist: bool, sponsor: bool, transcribe: bool = False):
+                     playlist: bool, sponsor: bool, transcribe: bool = False,
+                     zotero: bool = False):
             super().__init__(classes="job")
             self.url, self.video, self.quality = url, video, quality
             self.playlist, self.sponsor = playlist, sponsor
-            self.transcribe = transcribe
+            self.transcribe, self.zotero = transcribe, zotero
 
         def compose(self) -> ComposeResult:
             kind = "видео" if self.video else "аудио"
@@ -694,9 +848,11 @@ def make_app():
                 self.set_status(f"✓ {name}" if len(files) < 2
                                 else f"✓ {len(files)} файлов", "done")
                 self.app.refresh_library()
-                if self.transcribe:
-                    for f in files:
-                        self.app.add_transcription(Path(f))
+                for f in map(Path, files):
+                    if self.transcribe:  # в Zotero — когда будет готов текст
+                        self.app.add_transcription(f, zotero=self.zotero)
+                    elif self.zotero:
+                        self.app.add_zotero(f)
             else:
                 self.set_status(f"✗ {error or f'yt-dlp: код {code}'}", "failed")
 
@@ -713,9 +869,9 @@ def make_app():
     class TranscribeJob(Vertical):
         """Расшифровка одного файла в очереди."""
 
-        def __init__(self, path: Path):
+        def __init__(self, path: Path, zotero: bool = False):
             super().__init__(classes="job")
-            self.path = path
+            self.path, self.zotero = path, zotero
 
         def compose(self) -> ComposeResult:
             yield Label(f"[{P['base03']}]текст ·[/] [b]{self.path.stem}[/]", classes="job-title")
@@ -738,6 +894,13 @@ def make_app():
             self.set_progress(100)
             self.set_status(f"✓ {md.name}", "done")
             self.app.transcript_ready(self.path)
+            if self.zotero:
+                self.app.add_zotero(self.path)
+
+        def failed(self, error: str) -> None:
+            self.set_status(f"✗ {error}", "failed")
+            if self.zotero:  # запись нужна и без текста
+                self.app.add_zotero(self.path)
 
         @work(thread=True, exit_on_error=False)
         def run(self) -> None:
@@ -749,7 +912,7 @@ def make_app():
                                 on_status=lambda t: call(self.set_status, t),
                                 on_progress=lambda p: call(self.set_progress, p))
             except Exception as exc:  # noqa: BLE001 — показать любую ошибку в строке
-                call(self.set_status, f"✗ {exc}", "failed")
+                call(self.failed, str(exc))
                 return
             call(self.done, md)
 
@@ -812,6 +975,7 @@ def make_app():
             Binding("]", "mpv('add speed 0.25')", "быстрее", show=False),
             Binding("s", "stop", "стоп"),
             Binding("t", "transcribe", "в текст"),
+            Binding("z", "zotero", "в Zotero"),
             Binding("o", "open_text", "открыть текст", show=False),
             Binding("r", "refresh_library", "обновить", show=False),
             Binding("q", "quit", "выход"),
@@ -846,6 +1010,7 @@ def make_app():
                                                id="sponsor")
                                 yield Checkbox("весь плейлист", False, id="playlist")
                                 yield Checkbox("расшифровать в текст", False, id="transcribe")
+                                yield Checkbox("добавить в Zotero", False, id="zotero")
                             yield Button("скачать", id="go", variant="primary")
                     yield VerticalScroll(id="queue")
                 with TabPane("библиотека", id="tab-lib"):
@@ -906,7 +1071,8 @@ def make_app():
                       quality=str(self.query_one("#quality", Select).value),
                       playlist=self.query_one("#playlist", Checkbox).value,
                       sponsor=self.query_one("#sponsor", Checkbox).value,
-                      transcribe=self.query_one("#transcribe", Checkbox).value)
+                      transcribe=self.query_one("#transcribe", Checkbox).value,
+                      zotero=self.query_one("#zotero", Checkbox).value)
             queue = self.query_one("#queue", VerticalScroll)
             queue.mount(job, before=0) if queue.children else queue.mount(job)
             url_input.value = ""
@@ -960,7 +1126,9 @@ def make_app():
                 f"{str(media.path.parent).replace(str(Path.home()), '~')}[/]"
                 + (f"\n[{P['base0B']}]✓ текст: {transcript_path(media.path).name}  (o — открыть)[/]"
                    if transcript_path(media.path).exists()
-                   else f"\n[{P['base03']}]t — расшифровать в текст[/]"))
+                   else f"\n[{P['base03']}]t — расшифровать в текст[/]")
+                + (f"\n[{P['base0B']}]✓ в Zotero[/]" if self.in_zotero(media)
+                   else f"\n[{P['base03']}]z — добавить в Zotero[/]"))
             table = self.query_one("#chapters", DataTable)
             table.clear()
             if not media.chapters:
@@ -971,9 +1139,9 @@ def make_app():
 
         # ── расшифровка ──
 
-        def add_transcription(self, path: Path) -> None:
+        def add_transcription(self, path: Path, zotero: bool = False) -> None:
             queue = self.query_one("#queue", VerticalScroll)
-            job = TranscribeJob(path)
+            job = TranscribeJob(path, zotero)
             queue.mount(job, before=0) if queue.children else queue.mount(job)
 
         def action_transcribe(self) -> None:
@@ -998,6 +1166,32 @@ def make_app():
                 return
             subprocess.Popen(["xdg-open", str(md)], stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
+
+        # ── Zotero ──
+
+        @staticmethod
+        def in_zotero(media: Media) -> bool:
+            return (source_url(media) or str(media.path.resolve())) in zotero_sent()
+
+        def add_zotero(self, path: Path) -> None:
+            def send() -> None:
+                try:
+                    text, severity = send_to_zotero(path), "information"
+                except ZoteroError as exc:
+                    text, severity = f"{path.stem}: {exc}", "error"
+                self.call_from_thread(self.zotero_done, path, text, severity)
+            self.run_worker(send, thread=True, exit_on_error=False)
+
+        def zotero_done(self, path: Path, text: str, severity: str) -> None:
+            self.notify(text, severity=severity, timeout=8 if severity == "error" else 4)
+            if self.shown and self.shown.path == path:
+                self.show_media(self.shown)
+
+        def action_zotero(self) -> None:
+            if not self.shown:
+                self.notify("Выбери файл в библиотеке (2)", severity="warning")
+                return
+            self.add_zotero(self.shown.path)
 
         def transcript_ready(self, path: Path) -> None:
             self.notify(f"Готово: {transcript_path(path).name}")
@@ -1096,6 +1290,10 @@ def main() -> None:
     parser.add_argument("-t", "--transcribe", action="store_true",
                         help="расшифровать в текст (.md и .srt рядом с файлом); "
                              "вместо ссылки можно дать путь к файлу")
+    parser.add_argument("-z", "--zotero", action="store_true",
+                        help="добавить в Zotero (он должен быть запущен): название, автор, "
+                             "дата, главы, текст (с -t) и ссылка на файл; "
+                             "вместо ссылки можно дать путь к файлу")
     parser.add_argument("-P", "--play", action="store_true",
                         help="открыть файлы в плеере grab (так его зовёт Dolphin); "
                              "без файлов — пустое окно, куда можно бросить файл")
@@ -1106,15 +1304,18 @@ def main() -> None:
         make_app().run()
         return
     local = [Path(u).expanduser() for u in a.url]
-    if a.transcribe and all(p.exists() for p in local):
-        sys.exit(cli_transcribe(media_in(local)))
+    if (a.transcribe or a.zotero) and all(p.exists() for p in local):
+        files = media_in(local)
+        code = cli_transcribe(files) if a.transcribe else 0
+        sys.exit(code or (cli_zotero(files) if a.zotero else 0))
     if missing := missing_tools():
         sys.exit("grab: не найдено: " + ", ".join(missing) + ". Установи их — см. README.")
     args, dest = ytdlp_args(a.video, a.quality, a.playlist, not a.keep_ads)
     dest.mkdir(parents=True, exist_ok=True)
-    if not a.transcribe:
+    if not (a.transcribe or a.zotero):
         sys.exit(subprocess.call(args + ["--", *a.url]))
-    # Несколько ссылок: скачать и сразу расшифровать каждую, ошибки не останавливают очередь.
+    # Несколько ссылок: скачать и сразу обработать каждую, ошибки не останавливают очередь.
+    # В Zotero — после расшифровки, чтобы текст попал в запись.
     failed = 0
     for n, url in enumerate(a.url, 1):
         if len(a.url) > 1:
@@ -1123,9 +1324,25 @@ def main() -> None:
             code = subprocess.call(args + ["--print-to-file", "after_move:%(filepath)s",
                                            listing.name, "--", url])
             files = [Path(line) for line in listing.read().splitlines() if line]
-        if code or cli_transcribe(files):
+        if code:
             failed += 1
+            continue
+        bad = bool(a.transcribe and cli_transcribe(files))
+        if a.zotero and cli_zotero(files):  # и без текста, если расшифровка не вышла
+            bad = True
+        failed += bad
     sys.exit(1 if failed else 0)
+
+
+def cli_zotero(files: list[Path]) -> int:
+    failed = 0
+    for f in files:
+        try:
+            print(f"  ✓ {send_to_zotero(f)}")
+        except ZoteroError as exc:
+            print(f"  ✗ {f.name}: {exc}", file=sys.stderr)
+            failed += 1
+    return 1 if failed else 0
 
 
 def cli_play(paths: list[Path]) -> None:

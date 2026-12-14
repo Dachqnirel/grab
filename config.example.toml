@@ -24,3 +24,9 @@ remote_components = "ejs:github"
 # Расшифровка в текст (whisper.cpp): модель по имени или путь к ggml-*.bin, язык или "auto"
 whisper_model = "large-v3-turbo-q5_0"
 whisper_language = "auto"
+
+# Zotero (grab -z, z в библиотеке): коллекция по имени или "L1" — корень библиотеки;
+# "" — та, что выбрана в Zotero. Метки через запятую. Заготовка заметки: заголовки через «|».
+# zotero_collection = "Видео"
+# zotero_tags = "видео"
+# zotero_note = "Что утверждают | Насколько надёжно | Что это значит для меня"
