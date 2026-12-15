@@ -1,7 +1,8 @@
 # Скопируй в ~/.config/grab/config.toml. Всё необязательно.
 # Любой ключ можно переопределить переменной GRAB_<KEY>, например GRAB_PROXY=.
 
-audio_dir = "~/Music/Podcasts"
+audio_dir = "~/Music/Podcasts"   # подкасты
+music_dir = "~/Music/Songs"      # музыка (grab -m)
 video_dir = "~/Videos/grab"
 # Видео: "mp4" (H.264 + AAC — открывается везде, в т.ч. в Telegram) или "mkv"
 video_format = "mp4"

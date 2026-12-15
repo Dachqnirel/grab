@@ -81,6 +81,17 @@ def firefox_profile() -> str:
 
 AUDIO_DIR = Path(setting("audio_dir", "~/Music/Podcasts")).expanduser()
 VIDEO_DIR = Path(setting("video_dir", "~/Videos/grab")).expanduser()
+MUSIC_DIR = Path(setting("music_dir", "~/Music/Songs")).expanduser()
+# Три вида загрузок — три папки; library_groups() показывает их разделами.
+KINDS = {"podcast": "подкаст", "music": "музыка", "video": "видео"}
+
+
+def kind_of(path: Path) -> str:
+    """Вид файла по папке, где он лежит (иначе — по расширению)."""
+    for kind, folder in (("music", MUSIC_DIR), ("video", VIDEO_DIR), ("podcast", AUDIO_DIR)):
+        if path.parent == folder:
+            return kind
+    return "video" if path.suffix.lower() in VIDEO_EXT else "podcast"
 # Прокси: строкой или файлом, где первая строка — адрес (чтобы не хранить пароль в конфиге).
 PROXY = setting("proxy") if "GRAB_PROXY" in os.environ else (
     setting("proxy") or read_first_line(setting("proxy_file")))
@@ -144,13 +155,19 @@ TUI_FLAGS = [
 # ── yt-dlp ──────────────────────────────────────────────────────────
 
 def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
-               sponsorblock: bool = True) -> tuple[list[str], Path]:
-    """Аргументы yt-dlp без ссылки и папка, куда ляжет файл."""
-    dest = VIDEO_DIR if video else AUDIO_DIR
+               sponsorblock: bool = True, music: bool = False) -> tuple[list[str], Path]:
+    """Аргументы yt-dlp без ссылки и папка, куда ляжет файл.
+
+    music: mp3 в папку музыки, имя «исполнитель - трек» (если сайт их знает),
+    SponsorBlock вырезает и разговоры в клипах (music_offtopic)."""
+    music = music and not video
+    dest = VIDEO_DIR if video else MUSIC_DIR if music else AUDIO_DIR
+    name = ("%(artist,uploader)s - %(track,title)s.%(ext)s" if music
+            else "%(uploader)s - %(title)s.%(ext)s")
     args = [
         *ytdlp_command(),
         "--embed-metadata", "--embed-thumbnail", "--embed-chapters",
-        "-o", str(dest / "%(uploader)s - %(title)s.%(ext)s"),
+        "-o", str(dest / name),
         "--yes-playlist" if playlist else "--no-playlist",
         # Rutube, VK и др. отдают видео кусками (HLS): параллельно в разы быстрее
         "--concurrent-fragments", "8",
@@ -176,7 +193,7 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
         # звук в нём тот же, а качать в разы меньше. --audio-quality 0: лучший VBR.
         args += ["-f", "ba/w", "-x", "--audio-format", "mp3", "--audio-quality", "0"]
     if sponsorblock:
-        args += ["--sponsorblock-remove", "sponsor"]
+        args += ["--sponsorblock-remove", "sponsor,music_offtopic" if music else "sponsor"]
     return args, dest
 
 
@@ -216,13 +233,13 @@ def remove_partials(tmpfiles: set[str], keep: list[str], since: float) -> None:
 
 def run_download(url, video, quality, playlist, sponsor, *,
                  on_status, on_title, on_progress, on_finish,
-                 cancel: Cancel | None = None) -> None:
+                 cancel: Cancel | None = None, music: bool = False) -> None:
     """Скачать одну ссылку, сообщая о ходе через колбэки. Блокирует: звать из потока.
 
     on_progress(status, done, total, speed, eta); on_finish(code, error, files).
     При отмене (cancel.stop()) on_finish получает код -1, недокачанное удаляется.
     """
-    args, dest = ytdlp_args(video, quality, playlist, sponsor)
+    args, dest = ytdlp_args(video, quality, playlist, sponsor, music)
     dest.mkdir(parents=True, exist_ok=True)
     files: list[str] = []
     error = ""
@@ -336,13 +353,15 @@ def probe(path: Path) -> Media:
                  float(fmt.get("duration") or 0), chapters, tags)
 
 
-def library_files() -> list[Path]:
-    files = []
-    for folder in (AUDIO_DIR, VIDEO_DIR):
-        if folder.is_dir():
-            files += [p for p in folder.iterdir()
-                      if p.is_file() and p.suffix.lower() in AUDIO_EXT | VIDEO_EXT]
-    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+def library_groups() -> list[tuple[str, list[Path]]]:
+    """Разделы библиотеки: подкасты, музыка, видео — свежие сверху."""
+    groups = []
+    for title, folder in (("подкасты", AUDIO_DIR), ("музыка", MUSIC_DIR), ("видео", VIDEO_DIR)):
+        files = [p for p in folder.iterdir()
+                 if p.is_file() and p.suffix.lower() in AUDIO_EXT | VIDEO_EXT] \
+            if folder.is_dir() else []
+        groups.append((title, sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)))
+    return groups
 
 
 # ── расшифровка (whisper.cpp) ───────────────────────────────────────
@@ -864,17 +883,18 @@ def make_app():
 
         def __init__(self, url: str, video: bool, quality: str,
                      playlist: bool, sponsor: bool, transcribe: bool = False,
-                     zotero: bool = False):
+                     zotero: bool = False, music: bool = False):
             super().__init__(classes="job")
             self.url, self.video, self.quality = url, video, quality
+            self.music = music and not video
+            self.kind = "видео" if video else "музыка" if self.music else "подкаст"
             self.playlist, self.sponsor = playlist, sponsor
             self.transcribe, self.zotero = transcribe, zotero
             self.cancel = Cancel()
             self.running = True
 
         def compose(self) -> ComposeResult:
-            kind = "видео" if self.video else "аудио"
-            yield Label(f"[{P['base03']}]{kind} ·[/] {self.url}", classes="job-title")
+            yield Label(f"[{P['base03']}]{self.kind} ·[/] {self.url}", classes="job-title")
             with Horizontal(classes="job-line"):
                 yield ProgressBar(total=100, show_eta=False, classes="job-bar")
                 yield Button("✕ стоп", classes="job-stop", tooltip="остановить загрузку (x)")
@@ -902,9 +922,8 @@ def make_app():
                 self.add_class(css)
 
         def show_title(self, title: str) -> None:
-            kind = "видео" if self.video else "аудио"
             self.query_one(".job-title", Label).update(
-                f"[{P['base03']}]{kind} ·[/] [b]{title}[/]")
+                f"[{P['base03']}]{self.kind} ·[/] [b]{title}[/]")
 
         def show_progress(self, status, done, total, speed, eta) -> None:
             bar = self.query_one(ProgressBar)
@@ -948,7 +967,7 @@ def make_app():
                 on_title=lambda title: call(self.show_title, title),
                 on_progress=lambda *a: call(self.show_progress, *a),
                 on_finish=lambda *a: call(self.finish, *a),
-                cancel=self.cancel)
+                cancel=self.cancel, music=self.music)
 
     class TranscribeJob(Vertical):
         """Расшифровка одного файла в очереди."""
@@ -1002,7 +1021,7 @@ def make_app():
 
     class FileItem(ListItem):
         def __init__(self, path: Path):
-            icon = "▶" if path.suffix.lower() in VIDEO_EXT else "♪"
+            icon = {"video": "▶", "music": "♫", "podcast": "♪"}[kind_of(path)]
             super().__init__(Label(f"[{P['base0F']}]{icon}[/] {path.stem}"))
             self.path = path
 
@@ -1088,7 +1107,8 @@ def make_app():
                                     id="url")
                         with Horizontal(id="dl-options"):
                             with RadioSet(id="mode"):
-                                yield RadioButton("аудио · mp3", value=True, id="mode-audio")
+                                yield RadioButton("подкаст · mp3", value=True, id="mode-audio")
+                                yield RadioButton("музыка · mp3", id="mode-music")
                                 yield RadioButton(f"видео · {VIDEO_FORMAT}", id="mode-video")
                             yield Select([(f"{q}p" if q != "best" else "лучшее", q)
                                           for q in QUALITIES],
@@ -1161,7 +1181,8 @@ def make_app():
                       playlist=self.query_one("#playlist", Checkbox).value,
                       sponsor=self.query_one("#sponsor", Checkbox).value,
                       transcribe=self.query_one("#transcribe", Checkbox).value,
-                      zotero=self.query_one("#zotero", Checkbox).value)
+                      zotero=self.query_one("#zotero", Checkbox).value,
+                      music=self.query_one("#mode-music", RadioButton).value)
             queue = self.query_one("#queue", VerticalScroll)
             queue.mount(job, before=0) if queue.children else queue.mount(job)
             url_input.value = ""
@@ -1175,10 +1196,21 @@ def make_app():
         def refresh_library(self) -> None:
             files = self.query_one("#files", ListView)
             files.clear()
-            paths = library_files()
-            if paths:
-                files.extend(FileItem(p) for p in paths)
-                files.call_after_refresh(setattr, files, "index", 0)
+            groups = library_groups()
+            if any(paths for _, paths in groups):
+                first, count = None, 0
+                for title, paths in groups:
+                    if not paths:
+                        continue
+                    files.append(ListItem(Label(
+                        f"[b {P['base08']}]── {title}[/] [{P['base03']}]{len(paths)}[/]"),
+                        disabled=True, classes="group"))
+                    count += 1
+                    if first is None:
+                        first = count
+                    files.extend(FileItem(p) for p in paths)
+                    count += len(paths)
+                files.call_after_refresh(setattr, files, "index", first)
             else:
                 files.append(ListItem(Label(f"[{P['base03']}]пусто: скачай что-нибудь (1)[/]"),
                                       disabled=True))
@@ -1206,7 +1238,7 @@ def make_app():
         def show_media(self, media: Media) -> None:
             self.shown = media
             self.marked = None
-            kind = "видео" if media.video else "аудио"
+            kind = KINDS[kind_of(media.path)]
             self.query_one("#info", Static).update(
                 f"[b]{media.title}[/]\n"
                 f"[{P['base04']}]{media.artist or '—'}[/]\n"
@@ -1379,6 +1411,8 @@ def main() -> None:
     parser.add_argument("url", nargs="*", help="ссылка; без неё откроется TUI. "
                         "С -t можно дать файлы и папки (лекции целиком)")
     parser.add_argument("-v", "--video", action="store_true", help="видео вместо mp3")
+    parser.add_argument("-m", "--music", action="store_true",
+                        help="музыка: mp3 в папку музыки (music_dir), имя «исполнитель - трек»")
     parser.add_argument("-q", "--quality", choices=QUALITIES, default="1080",
                         help="высота видео (по умолчанию 1080)")
     parser.add_argument("-p", "--playlist", action="store_true", help="весь плейлист")
@@ -1407,7 +1441,7 @@ def main() -> None:
         sys.exit(code or (cli_zotero(files) if a.zotero else 0))
     if missing := missing_tools():
         sys.exit("grab: не найдено: " + ", ".join(missing) + ". Установи их — см. README.")
-    args, dest = ytdlp_args(a.video, a.quality, a.playlist, not a.keep_ads)
+    args, dest = ytdlp_args(a.video, a.quality, a.playlist, not a.keep_ads, a.music)
     dest.mkdir(parents=True, exist_ok=True)
     if not (a.transcribe or a.zotero):
         sys.exit(subprocess.call(args + ["--", *a.url]))
