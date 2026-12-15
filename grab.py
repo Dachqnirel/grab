@@ -11,6 +11,7 @@ grab -z URL|ФАЙЛ…    добавить в Zotero (запущенный): д
 from __future__ import annotations
 
 import argparse
+import glob
 import html
 import json
 import os
@@ -130,7 +131,7 @@ QUALITIES = ["1080", "720", "480", "best"]
 PROGRESS_TEMPLATE = (
     "download:GRAB|%(progress.status)s|%(progress.downloaded_bytes)s"
     "|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s"
-    "|%(progress.speed)s|%(progress.eta)s"
+    "|%(progress.speed)s|%(progress.eta)s|%(progress.tmpfilename)s"
 )
 TUI_FLAGS = [
     "--quiet", "--progress", "--newline", "--no-simulate", "--color", "never",
@@ -179,11 +180,47 @@ def ytdlp_args(video: bool, quality: str = "1080", playlist: bool = False,
     return args, dest
 
 
+class Cancel:
+    """Флажок отмены загрузки: stop() из интерфейса убивает yt-dlp и его ffmpeg."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen | None = None
+        self.cancelled = False
+
+    def stop(self) -> None:
+        self.cancelled = True
+        proc = self.proc
+        if proc and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, 15)
+            except ProcessLookupError:
+                pass
+
+
+def remove_partials(tmpfiles: set[str], keep: list[str], since: float) -> None:
+    """Убрать то, что начатая загрузка успела насоздавать (.part, .ytdl, -Frag,
+    несклеенные дорожки .fNNN, обложку для встраивания), — только файлы этой
+    загрузки (не старше её начала) и не готовые файлы плейлиста из keep."""
+    keep_set = {str(Path(k)) for k in keep}
+    for tmp in tmpfiles:
+        t = Path(tmp)
+        base = re.sub(r"(\.f[0-9]+)?\.[^.]+$", "", t.name.removesuffix(".part"))
+        for f in t.parent.glob(glob.escape(base) + ".*"):
+            try:
+                fresh = f.stat().st_mtime >= since - 2
+            except OSError:
+                continue
+            if fresh and f.is_file() and str(f) not in keep_set:
+                f.unlink(missing_ok=True)
+
+
 def run_download(url, video, quality, playlist, sponsor, *,
-                 on_status, on_title, on_progress, on_finish) -> None:
+                 on_status, on_title, on_progress, on_finish,
+                 cancel: Cancel | None = None) -> None:
     """Скачать одну ссылку, сообщая о ходе через колбэки. Блокирует: звать из потока.
 
     on_progress(status, done, total, speed, eta); on_finish(code, error, files).
+    При отмене (cancel.stop()) on_finish получает код -1, недокачанное удаляется.
     """
     args, dest = ytdlp_args(video, quality, playlist, sponsor)
     dest.mkdir(parents=True, exist_ok=True)
@@ -193,18 +230,28 @@ def run_download(url, video, quality, playlist, sponsor, *,
         proc = subprocess.Popen(
             args + TUI_FLAGS + ["--", url],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL, text=True, bufsize=1)
+            stdin=subprocess.DEVNULL, text=True, bufsize=1,
+            start_new_session=True)  # своя группа: стоп гасит и ffmpeg
     except OSError as exc:
         on_finish(1, str(exc), files)
         return
+    tmpfiles: set[str] = set()
+    started = time.time()
+    if cancel:
+        cancel.proc = proc
+        if cancel.cancelled:  # нажали стоп, пока запускались
+            cancel.stop()
     on_status("получаю данные…")
     assert proc.stdout
     for line in proc.stdout:
         line = line.rstrip()
         if line.startswith("GRAB|"):
             parts = line.split("|")
-            if len(parts) == 7:
-                _, status, done, total, estimate, speed, eta = parts
+            if len(parts) >= 8:
+                _, status, done, total, estimate, speed, eta = parts[:7]
+                tmp = "|".join(parts[7:])
+                if tmp and tmp != "NA":
+                    tmpfiles.add(tmp)
                 on_progress(status, number(done), number(total) or number(estimate),
                             number(speed), number(eta))
         elif line.startswith("GRABTITLE|"):
@@ -213,7 +260,11 @@ def run_download(url, video, quality, playlist, sponsor, *,
             files.append(line.split("|", 1)[1])
         elif line.startswith("ERROR"):
             error = line.removeprefix("ERROR:").strip()
-    on_finish(proc.wait(), error, files)
+    code = proc.wait()
+    if cancel and cancel.cancelled:
+        remove_partials(tmpfiles, files, started)
+        code = -1
+    on_finish(code, error, files)
 
 
 def number(value: str) -> float | None:
@@ -818,13 +869,28 @@ def make_app():
             self.url, self.video, self.quality = url, video, quality
             self.playlist, self.sponsor = playlist, sponsor
             self.transcribe, self.zotero = transcribe, zotero
+            self.cancel = Cancel()
+            self.running = True
 
         def compose(self) -> ComposeResult:
             kind = "видео" if self.video else "аудио"
             yield Label(f"[{P['base03']}]{kind} ·[/] {self.url}", classes="job-title")
             with Horizontal(classes="job-line"):
                 yield ProgressBar(total=100, show_eta=False, classes="job-bar")
+                yield Button("✕ стоп", classes="job-stop", tooltip="остановить загрузку (x)")
                 yield Label("в очереди", classes="job-status")
+
+        @on(Button.Pressed, ".job-stop")
+        def stop_pressed(self, event: Button.Pressed) -> None:
+            event.stop()
+            self.stop()
+
+        def stop(self) -> None:
+            if not self.running or self.cancel.cancelled:
+                return
+            self.set_status("останавливаю…")
+            self.query_one(".job-stop", Button).disabled = True
+            self.cancel.stop()
 
         def on_mount(self) -> None:
             self.download()
@@ -851,6 +917,14 @@ def make_app():
             self.set_status(f"{fmt_bytes(speed)}/с · ещё {fmt_time(eta)}")
 
         def finish(self, code: int, error: str, files: list[str]) -> None:
+            self.running = False
+            self.query_one(".job-stop", Button).display = False
+            if code == -1:
+                self.set_status("■ остановлено" + (f" · готово файлов: {len(files)}" if files else ""),
+                                "failed")
+                if files:
+                    self.app.refresh_library()
+                return
             if code == 0:
                 self.query_one(ProgressBar).update(progress=100)
                 name = Path(files[-1]).name if files else "готово"
@@ -873,7 +947,8 @@ def make_app():
                 on_status=lambda text: call(self.set_status, text),
                 on_title=lambda title: call(self.show_title, title),
                 on_progress=lambda *a: call(self.show_progress, *a),
-                on_finish=lambda *a: call(self.finish, *a))
+                on_finish=lambda *a: call(self.finish, *a),
+                cancel=self.cancel)
 
     class TranscribeJob(Vertical):
         """Расшифровка одного файла в очереди."""
@@ -954,6 +1029,9 @@ def make_app():
         .job-line { height: 1; }
         .job-bar { width: 50; margin-right: 2; }
         .job-status { color: $text-muted; }
+        .job-stop { width: auto; min-width: 8; height: 1; border: none; margin-right: 2;
+                    padding: 0 1; background: $error 30%; color: $text; }
+        .job-stop:hover { background: $error 60%; }
         .job.done .job-status { color: $success; }
         .job.failed .job-status { color: $error; }
 
@@ -983,6 +1061,8 @@ def make_app():
             Binding("[", "mpv('add speed -0.25')", "медленнее", show=False),
             Binding("]", "mpv('add speed 0.25')", "быстрее", show=False),
             Binding("s", "stop", "стоп"),
+            Binding("x", "stop_download", "стоп загрузки"),
+            Binding("alt+x", "stop_download", show=False, priority=True),  # из поля ссылки
             Binding("t", "transcribe", "в текст"),
             Binding("z", "zotero", "в Zotero"),
             Binding("o", "open_text", "открыть текст", show=False),
@@ -1229,6 +1309,14 @@ def make_app():
                 self.player.quit()
                 self.player = None
             self.tick()
+
+        def action_stop_download(self) -> None:
+            """x — остановить самую свежую идущую загрузку."""
+            for job in self.query(Job):
+                if job.running and not job.cancel.cancelled:
+                    job.stop()
+                    return
+            self.notify("Нет идущих загрузок", timeout=3)
 
         def action_tab(self, tab: str) -> None:
             self.query_one(TabbedContent).active = tab
