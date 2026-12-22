@@ -97,13 +97,22 @@ def kind_of(path: Path) -> str:
 KIND_DIRS = {"podcast": AUDIO_DIR, "music": MUSIC_DIR, "video": VIDEO_DIR}
 
 
-def guess_kind(categories: str, track: str, duration: str) -> str:
+# Разговорные слова в названии: «Music», но это выпуск, интервью или разбор
+TALK_WORDS = re.compile(
+    r"подкаст|podcast|интервью|interview|выпуск|episode|\bep\.?\s*\d|разбор|"
+    r"обзор|review|reaction|реакция|лекци|lecture|\btalk|беседа|"
+    r"история создания|documentary|документальн", re.I)
+
+
+def guess_kind(categories: str, track: str, duration: str = "", title: str = "") -> str:
     """Режим «авто»: музыка или подкаст по данным сайта.
-    Трек известен (YouTube Music, «Provided to YouTube») — музыка; категория
-    Music и не длиннее 15 минут — тоже музыка (часовые миксы и разборы — подкасты)."""
+    Трек известен (YouTube Music, «Provided to YouTube») — музыка. Категория Music —
+    тоже музыка любой длины (часовые миксы, радио, lofi), если в названии нет
+    разговорных слов (интервью, выпуск, разбор…). Остальное — подкаст.
+    Ошиблось — m в библиотеке перекладывает."""
     if track and track != "NA":
         return "music"
-    if "Music" in categories and (number(duration) or 0) <= 15 * 60:
+    if "Music" in categories and not TALK_WORDS.search(title or ""):
         return "music"
     return "podcast"
 
@@ -178,7 +187,7 @@ TUI_FLAGS = [
     "--quiet", "--progress", "--newline", "--no-simulate", "--color", "never",
     "--progress-template", PROGRESS_TEMPLATE,
     "--print", "before_dl:GRABTITLE|%(title)s",
-    "--print", "before_dl:GRABKIND|%(categories)s|%(track)s|%(duration)s",
+    "--print", "before_dl:GRABKIND|%(categories)s|%(track)s|%(duration)s|%(title)s",
     "--print", "after_move:GRABFILE|%(filepath)s",
 ]
 
@@ -310,9 +319,10 @@ def run_download(url, video, quality, playlist, sponsor, *,
         elif line.startswith("GRABTITLE|"):
             on_title(line.split("|", 1)[1])
         elif line.startswith("GRABKIND|"):
-            parts = line.split("|")
-            if len(parts) >= 4:
-                guess = guess_kind("|".join(parts[1:-2]), parts[-2], parts[-1])
+            # GRABKIND|категории|трек|длительность|название (в названии бывает «|»)
+            parts = line.split("|", 4)
+            if len(parts) == 5:
+                guess = guess_kind(parts[1], parts[2], parts[3], parts[4])
         elif line.startswith("GRABFILE|"):
             files.append(line.split("|", 1)[1])
             kinds.append(guess)
