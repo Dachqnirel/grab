@@ -440,9 +440,9 @@ def probe(path: Path) -> Media:
 
 
 def library_groups() -> list[tuple[str, list[Path]]]:
-    """Разделы библиотеки: подкасты, музыка, видео — свежие сверху."""
+    """Разделы библиотеки: подкасты, видео, музыка (её больше всего — внизу); свежие сверху."""
     groups = []
-    for title, folder in (("подкасты", AUDIO_DIR), ("музыка", MUSIC_DIR), ("видео", VIDEO_DIR)):
+    for title, folder in (("подкасты", AUDIO_DIR), ("видео", VIDEO_DIR), ("музыка", MUSIC_DIR)):
         files = [p for p in folder.iterdir()
                  if p.is_file() and p.suffix.lower() in AUDIO_EXT | VIDEO_EXT] \
             if folder.is_dir() else []
@@ -1139,6 +1139,8 @@ def make_app():
                                    f"[{P['base03']}]{count}[/]"), classes="group")
             self.title = title
 
+    NARROW = 100  # колонок: уже — интерфейс складывается в столбик
+
     class GrabApp(App):
         TITLE = "grab"
         ENABLE_COMMAND_PALETTE = False
@@ -1160,7 +1162,7 @@ def make_app():
         #queue { margin-top: 1; border: solid $surface-lighten-1; }
         .job { height: auto; padding: 0 1; margin-bottom: 1; }
         .job-line { height: 1; }
-        .job-bar { width: 50; margin-right: 2; }
+        .job-bar { width: 1fr; max-width: 50; margin-right: 2; }
         .job-status { color: $text-muted; }
         .job-stop { width: auto; min-width: 8; height: 1; border: none; margin-right: 2;
                     padding: 0 1; background: $error 30%; color: $text; }
@@ -1174,6 +1176,14 @@ def make_app():
         #info { height: auto; padding: 0 1; margin-bottom: 1; }
         #chapters { height: 1fr; border: solid $surface-lighten-1; }
         #chapters:focus { border: solid $primary; }
+
+        /* Узкое окно (меньше NARROW колонок): всё друг под другом */
+        Screen.narrow #lib { layout: vertical; }
+        Screen.narrow #files { width: 100%; height: 1fr; }
+        Screen.narrow #detail { width: 100%; height: 1fr; }
+        Screen.narrow #dl-options { layout: vertical; }
+        Screen.narrow #mode, Screen.narrow #quality { margin: 0 0 1 0; }
+        Screen.narrow #go { width: 100%; }
 
         #player { height: 3; padding: 0 1; border-top: solid $primary; background: $panel; }
         #now { height: 1; }
@@ -1212,6 +1222,9 @@ def make_app():
             self.marked: str | None = None
             self.collapsed = load_collapsed()
 
+        def on_resize(self, event) -> None:
+            self.screen.set_class(event.size.width < NARROW, "narrow")
+
         def compose(self) -> ComposeResult:
             yield Static(
                 f"[b {P['base08']}]▌GRAB[/] [{P['base03']}]── скачать · слушать "
@@ -1242,7 +1255,7 @@ def make_app():
                             yield Button("скачать", id="go", variant="primary")
                     yield VerticalScroll(id="queue")
                 with TabPane("библиотека", id="tab-lib"):
-                    with Horizontal():
+                    with Horizontal(id="lib"):
                         yield ListView(id="files")
                         with Vertical(id="detail"):
                             yield Static("", id="info")
