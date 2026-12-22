@@ -656,6 +656,19 @@ ZOTERO_TAGS = [t.strip() for t in setting("zotero_tags", "").split(",") if t.str
 # Заметка-заготовка к каждой записи: строки через перевод строки или «|»
 ZOTERO_NOTE = [t.strip() for t in re.split(r"\n|\|", setting("zotero_note", "")) if t.strip()]
 ZOTERO_SENT = STATE_DIR / "zotero-sent.txt"
+COLLAPSED_FILE = STATE_DIR / "collapsed.txt"  # свёрнутые разделы библиотеки
+
+
+def load_collapsed() -> set[str]:
+    try:
+        return {l for l in COLLAPSED_FILE.read_text().splitlines() if l}
+    except OSError:
+        return set()
+
+
+def save_collapsed(titles: set[str]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    COLLAPSED_FILE.write_text("".join(t + "\n" for t in sorted(titles)))
 SITES = {"youtube.com": "YouTube", "youtu.be": "YouTube", "rutube.ru": "Rutube",
          "vkvideo.ru": "VK Видео", "vk.com": "VK Видео", "vimeo.com": "Vimeo",
          "twitch.tv": "Twitch"}
@@ -1118,6 +1131,14 @@ def make_app():
             super().__init__(Label(f"[{P['base0F']}]{icon}[/] {path.stem}"))
             self.path = path
 
+    class GroupItem(ListItem):
+        """Заголовок раздела библиотеки; Enter сворачивает и разворачивает."""
+        def __init__(self, title: str, count: int, collapsed: bool):
+            arrow = "▸" if collapsed else "▾"
+            super().__init__(Label(f"[b {P['base08']}]{arrow} {title}[/] "
+                                   f"[{P['base03']}]{count}[/]"), classes="group")
+            self.title = title
+
     class GrabApp(App):
         TITLE = "grab"
         ENABLE_COMMAND_PALETTE = False
@@ -1189,6 +1210,7 @@ def make_app():
             self.shown: Media | None = None
             self.pending_chapter: int | None = None
             self.marked: str | None = None
+            self.collapsed = load_collapsed()
 
         def compose(self) -> ComposeResult:
             yield Static(
@@ -1312,24 +1334,26 @@ def make_app():
         def action_refresh_library(self) -> None:
             self.refresh_library()
 
-        def refresh_library(self) -> None:
+        def refresh_library(self, focus_group: str | None = None) -> None:
             files = self.query_one("#files", ListView)
             files.clear()
             groups = library_groups()
             if any(paths for _, paths in groups):
-                first, count = None, 0
+                target, count = None, 0
                 for title, paths in groups:
                     if not paths:
                         continue
-                    files.append(ListItem(Label(
-                        f"[b {P['base08']}]── {title}[/] [{P['base03']}]{len(paths)}[/]"),
-                        disabled=True, classes="group"))
+                    closed = title in self.collapsed
+                    files.append(GroupItem(title, len(paths), closed))
+                    if focus_group == title or (target is None and focus_group is None and closed):
+                        target = count
                     count += 1
-                    if first is None:
-                        first = count
-                    files.extend(FileItem(p) for p in paths)
-                    count += len(paths)
-                files.call_after_refresh(setattr, files, "index", first)
+                    if not closed:
+                        if target is None and focus_group is None:
+                            target = count
+                        files.extend(FileItem(p) for p in paths)
+                        count += len(paths)
+                files.call_after_refresh(setattr, files, "index", target or 0)
             else:
                 files.append(ListItem(Label(f"[{P['base03']}]пусто: скачай что-нибудь (1)[/]"),
                                       disabled=True))
@@ -1341,6 +1365,11 @@ def make_app():
 
         @on(ListView.Selected, "#files")
         def file_selected(self, event: ListView.Selected) -> None:
+            if isinstance(event.item, GroupItem):
+                self.collapsed ^= {event.item.title}
+                save_collapsed(self.collapsed)
+                self.refresh_library(focus_group=event.item.title)
+                return
             if isinstance(event.item, FileItem):
                 self.play(event.item.path)
 
