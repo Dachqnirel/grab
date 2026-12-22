@@ -271,10 +271,38 @@ def remove_partials(tmpfiles: set[str], keep: list[str], since: float) -> None:
                 f.unlink(missing_ok=True)
 
 
+# YouTube иногда отдаёт 400/403 на уже выданную ссылку на поток (протухла,
+# сервер капризничает); повторный запуск yt-dlp берёт новую и докачивает
+# остальное — готовые файлы плейлиста он пропускает.
+TRANSIENT = re.compile(r"HTTP Error (400|403)|unable to download video data", re.I)
+RETRIES = 2
+
+
 def run_download(url, video, quality, playlist, sponsor, *,
                  on_status, on_title, on_progress, on_finish,
                  cancel: Cancel | None = None, music: bool = False,
                  auto: bool = False) -> None:
+    """run_download_once с повтором при временных ошибках YouTube (TRANSIENT)."""
+    done: list[str] = []
+    for attempt in range(RETRIES + 1):
+        result: list = []
+        run_download_once(url, video, quality, playlist, sponsor,
+                          on_status=on_status, on_title=on_title, on_progress=on_progress,
+                          on_finish=lambda *a: result.extend(a),
+                          cancel=cancel, music=music, auto=auto)
+        code, error, files = result
+        done += [f for f in files if f not in done]
+        if code in (0, -1) or not TRANSIENT.search(error or "") or attempt == RETRIES:
+            break
+        on_status(f"ошибка YouTube, пробую ещё раз ({attempt + 1}/{RETRIES})…")
+        time.sleep(3)
+    on_finish(code, error, done)
+
+
+def run_download_once(url, video, quality, playlist, sponsor, *,
+                      on_status, on_title, on_progress, on_finish,
+                      cancel: Cancel | None = None, music: bool = False,
+                      auto: bool = False) -> None:
     """Скачать одну ссылку, сообщая о ходе через колбэки. Блокирует: звать из потока.
 
     on_progress(status, done, total, speed, eta); on_finish(code, error, files).
