@@ -92,6 +92,36 @@ def kind_of(path: Path) -> str:
         if path.parent == folder:
             return kind
     return "video" if path.suffix.lower() in VIDEO_EXT else "podcast"
+
+
+KIND_DIRS = {"podcast": AUDIO_DIR, "music": MUSIC_DIR, "video": VIDEO_DIR}
+
+
+def guess_kind(categories: str, track: str, duration: str) -> str:
+    """Режим «авто»: музыка или подкаст по данным сайта.
+    Трек известен (YouTube Music, «Provided to YouTube») — музыка; категория
+    Music и не длиннее 15 минут — тоже музыка (часовые миксы и разборы — подкасты)."""
+    if track and track != "NA":
+        return "music"
+    if "Music" in categories and (number(duration) or 0) <= 15 * 60:
+        return "music"
+    return "podcast"
+
+
+def move_to_kind(path: Path, kind: str) -> Path:
+    """Переложить файл в папку вида kind вместе с текстом (.md, .srt) рядом.
+    Имя занято — добавляется « (2)», « (3)»…"""
+    dest_dir = KIND_DIRS[kind]
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    target, n = dest_dir / path.name, 2
+    while target.exists():
+        target = dest_dir / f"{path.stem} ({n}){path.suffix}"
+        n += 1
+    sidecars = [path.with_suffix(ext) for ext in (".md", ".srt") if path.with_suffix(ext).exists()]
+    shutil.move(path, target)
+    for side in sidecars:
+        shutil.move(side, target.with_suffix(side.suffix))
+    return target
 # Прокси: строкой или файлом, где первая строка — адрес (чтобы не хранить пароль в конфиге).
 PROXY = setting("proxy") if "GRAB_PROXY" in os.environ else (
     setting("proxy") or read_first_line(setting("proxy_file")))
@@ -148,6 +178,7 @@ TUI_FLAGS = [
     "--quiet", "--progress", "--newline", "--no-simulate", "--color", "never",
     "--progress-template", PROGRESS_TEMPLATE,
     "--print", "before_dl:GRABTITLE|%(title)s",
+    "--print", "before_dl:GRABKIND|%(categories)s|%(track)s|%(duration)s",
     "--print", "after_move:GRABFILE|%(filepath)s",
 ]
 
@@ -233,15 +264,20 @@ def remove_partials(tmpfiles: set[str], keep: list[str], since: float) -> None:
 
 def run_download(url, video, quality, playlist, sponsor, *,
                  on_status, on_title, on_progress, on_finish,
-                 cancel: Cancel | None = None, music: bool = False) -> None:
+                 cancel: Cancel | None = None, music: bool = False,
+                 auto: bool = False) -> None:
     """Скачать одну ссылку, сообщая о ходе через колбэки. Блокирует: звать из потока.
 
     on_progress(status, done, total, speed, eta); on_finish(code, error, files).
     При отмене (cancel.stop()) on_finish получает код -1, недокачанное удаляется.
+    auto: качать как подкаст, а готовые файлы, похожие на музыку (guess_kind),
+    переложить в папку музыки.
     """
     args, dest = ytdlp_args(video, quality, playlist, sponsor, music)
     dest.mkdir(parents=True, exist_ok=True)
     files: list[str] = []
+    kinds: list[str] = []  # guess_kind для каждого файла из files
+    guess = "podcast"
     error = ""
     try:
         proc = subprocess.Popen(
@@ -273,14 +309,26 @@ def run_download(url, video, quality, playlist, sponsor, *,
                             number(speed), number(eta))
         elif line.startswith("GRABTITLE|"):
             on_title(line.split("|", 1)[1])
+        elif line.startswith("GRABKIND|"):
+            parts = line.split("|")
+            if len(parts) >= 4:
+                guess = guess_kind("|".join(parts[1:-2]), parts[-2], parts[-1])
         elif line.startswith("GRABFILE|"):
             files.append(line.split("|", 1)[1])
+            kinds.append(guess)
         elif line.startswith("ERROR"):
             error = line.removeprefix("ERROR:").strip()
     code = proc.wait()
     if cancel and cancel.cancelled:
         remove_partials(tmpfiles, files, started)
         code = -1
+    if auto and not video:
+        for i, (f, kind) in enumerate(zip(files, kinds)):
+            if kind == "music" and Path(f).exists():
+                try:
+                    files[i] = str(move_to_kind(Path(f), "music"))
+                except OSError:
+                    pass
     on_finish(code, error, files)
 
 
@@ -883,11 +931,13 @@ def make_app():
 
         def __init__(self, url: str, video: bool, quality: str,
                      playlist: bool, sponsor: bool, transcribe: bool = False,
-                     zotero: bool = False, music: bool = False):
+                     zotero: bool = False, music: bool = False, auto: bool = False):
             super().__init__(classes="job")
             self.url, self.video, self.quality = url, video, quality
             self.music = music and not video
-            self.kind = "видео" if video else "музыка" if self.music else "подкаст"
+            self.auto = auto and not video and not self.music
+            self.kind = ("видео" if video else "музыка" if self.music
+                         else "авто" if self.auto else "подкаст")
             self.playlist, self.sponsor = playlist, sponsor
             self.transcribe, self.zotero = transcribe, zotero
             self.cancel = Cancel()
@@ -949,6 +999,11 @@ def make_app():
                 name = Path(files[-1]).name if files else "готово"
                 self.set_status(f"✓ {name}" if len(files) < 2
                                 else f"✓ {len(files)} файлов", "done")
+                if self.auto:
+                    kinds = {KINDS[kind_of(Path(f))] for f in files}
+                    self.query_one(".job-title", Label).update(
+                        f"[{P['base03']}]{' + '.join(sorted(kinds)) or 'авто'} ·[/] "
+                        f"[b]{Path(files[-1]).stem if files else self.url}[/]")
                 self.app.refresh_library()
                 for f in map(Path, files):
                     if self.transcribe:  # в Zotero — когда будет готов текст
@@ -967,7 +1022,7 @@ def make_app():
                 on_title=lambda title: call(self.show_title, title),
                 on_progress=lambda *a: call(self.show_progress, *a),
                 on_finish=lambda *a: call(self.finish, *a),
-                cancel=self.cancel, music=self.music)
+                cancel=self.cancel, music=self.music, auto=self.auto)
 
     class TranscribeJob(Vertical):
         """Расшифровка одного файла в очереди."""
@@ -1085,6 +1140,7 @@ def make_app():
             Binding("t", "transcribe", "в текст"),
             Binding("z", "zotero", "в Zotero"),
             Binding("o", "open_text", "открыть текст", show=False),
+            Binding("m", "move_kind", "подкаст ↔ музыка"),
             Binding("r", "refresh_library", "обновить", show=False),
             Binding("q", "quit", "выход"),
         ]
@@ -1107,7 +1163,10 @@ def make_app():
                                     id="url")
                         with Horizontal(id="dl-options"):
                             with RadioSet(id="mode"):
-                                yield RadioButton("подкаст · mp3", value=True, id="mode-audio")
+                                yield RadioButton("авто · mp3", value=True, id="mode-auto",
+                                                  tooltip="музыка или подкаст — по данным сайта; "
+                                                          "ошиблось — m в библиотеке")
+                                yield RadioButton("подкаст · mp3", id="mode-audio")
                                 yield RadioButton("музыка · mp3", id="mode-music")
                                 yield RadioButton(f"видео · {VIDEO_FORMAT}", id="mode-video")
                             yield Select([(f"{q}p" if q != "best" else "лучшее", q)
@@ -1182,13 +1241,35 @@ def make_app():
                       sponsor=self.query_one("#sponsor", Checkbox).value,
                       transcribe=self.query_one("#transcribe", Checkbox).value,
                       zotero=self.query_one("#zotero", Checkbox).value,
-                      music=self.query_one("#mode-music", RadioButton).value)
+                      music=self.query_one("#mode-music", RadioButton).value,
+                      auto=self.query_one("#mode-auto", RadioButton).value)
             queue = self.query_one("#queue", VerticalScroll)
             queue.mount(job, before=0) if queue.children else queue.mount(job)
             url_input.value = ""
             url_input.focus()
 
         # ── библиотека ──
+
+        def action_move_kind(self) -> None:
+            """m: файл из подкастов — в музыку и обратно (видео остаётся видео)."""
+            media = self.shown
+            if not media or not media.path.exists():
+                self.notify("Выбери файл в библиотеке (2)", severity="warning")
+                return
+            kind = kind_of(media.path)
+            if kind == "video":
+                self.notify("Видео остаётся в видео", severity="warning")
+                return
+            to = "podcast" if kind == "music" else "music"
+            try:
+                new = move_to_kind(media.path, to)
+            except OSError as exc:
+                self.notify(f"Не получилось переложить: {exc}", severity="error")
+                return
+            if self.player and self.player.alive and self.player.path == media.path:
+                self.player.path = new
+            self.notify(f"{new.stem} → {KINDS[to]}")
+            self.refresh_library()
 
         def action_refresh_library(self) -> None:
             self.refresh_library()
